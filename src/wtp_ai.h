@@ -25,8 +25,9 @@ void populateUnits();
 void populateMaxMineralSurplus();
 void populateVehicles();
 void populateDangerZones();
-void populateEnemyStacks();
-void populateEmptyEnemyBaseTiles();
+void populateTargetStacks();
+void selectAttackTargets();
+void populateAttackTargets();
 void populateBasePoliceData();
 
 void populateEnemyBaseInfos();
@@ -34,9 +35,10 @@ void populateCombatEffects();
 void populateEnemyBaseCaptureGains();
 void populateEnemyBaseProtectorWeights();
 
-void evaluateEnemyStacks();
+void evaluateAttackTargets();
 void evaluateDefendLocations();
 void journalDefendLocations();
+void journalAttackTargets();
 void evaluateDefendLocation(DefendData &defendData);
 void evaluateBaseProbeDefense();
 

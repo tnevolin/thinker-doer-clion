@@ -228,7 +228,6 @@ void populateAIData()
 	populatePlayerBaseRanges();
 	populateUnits();
 	populateVehicles();
-	populateEmptyEnemyBaseTiles();
 	populateDangerZones();
 	populatePlayerFactionIncome();
 	populateMaxMineralSurplus();
@@ -242,8 +241,7 @@ void populateAIData()
 	// enemy faction info
 	
 	populateEnemyBaseInfos();
-	populateEnemyStacks();
-	evaluateEnemyStacks();
+	populateAttackTargets();
 
 	// evaluate defense
 
@@ -2854,11 +2852,15 @@ void populateDangerZones()
 	
 }
 
-void populateEnemyStacks()
+/*
+Collects the hostile vehicles into stacks by tile and populates the tile values of the stacks.
+Part of populateAttackTargets.
+*/
+void populateTargetStacks()
 {
-	Profiling::start("populateEnemyStacks", "populateAIData");
+	Profiling::start("populateTargetStacks", "populateAttackTargets");
 	
-	debug("populateEnemyStacks - %s\n", MFactions[aiFactionId].noun_faction);
+	debug("populateTargetStacks - %s\n", MFactions[aiFactionId].noun_faction);
 
 	// clear enemyStacks
 
@@ -2967,130 +2969,117 @@ void populateEnemyStacks()
 		
 	}
 	
-	// track closest to our bases stacks only
-	
-	std::vector<MapIntValue> stackTileRanges;
-	
-	for (robin_hood::pair<MAP const*, EnemyStackInfo> &enemyStackEntry : aiData.enemyStacks)
-	{
-		MAP const *enemyStackLocation = enemyStackEntry.first;
-		EnemyStackInfo &enemyStackInfo = enemyStackEntry.second;
-		
-		stackTileRanges.push_back({const_cast<MAP *>(enemyStackLocation), enemyStackInfo.baseRange});
-		
-	}
-	
-	std::sort(stackTileRanges.begin(), stackTileRanges.end(), compareMapIntValueAscending);
-	
-	for (unsigned int i = 0; i < stackTileRanges.size(); i++)
-	{
-		MapIntValue stackTileRange = stackTileRanges.at(i);
-		MAP *enemyStackLocation = stackTileRange.tile;
-		
-		if (i < STACK_MAX_COUNT || stackTileRange.value <= STACK_MAX_BASE_RANGE)
-			continue;
-		
-		aiData.enemyStacks.erase(enemyStackLocation);
-		
-	}
-	
-	// populate enemy stacks secondary values
-	
-	debug("\tpopulate enemy stacks secondary values\n");
-	
-	SummaryStatistics unitCostSummary;
-	SummaryStatistics destructionGainSummary;
-	for (robin_hood::pair<MAP const*, EnemyStackInfo> &enemyStackEntry : aiData.enemyStacks)
-	{
-		EnemyStackInfo &enemyStackInfo = enemyStackEntry.second;
-		
-		debug("\t\t%s\n", getLocationString(enemyStackInfo.tile));
-		
-		// averageUnitCost
-
-		unitCostSummary.clear();
-		for (int vehiclePad0 : enemyStackInfo.vehiclePad0s)
-		{
-			VEH *vehicle = getVehicleByPad0(vehiclePad0);
-			if (vehicle == nullptr)
-				continue;
-
-			int unitCost = vehicle->cost();
-			unitCostSummary.add(unitCost);
-
-		}
-		
-		enemyStackInfo.averageUnitCost = unitCostSummary.mean();
-		
-		debug
-		(
-			"\t\t\t"
-			" averageUnitCost=%5.2f"
-			"\n"
-			, enemyStackInfo.averageUnitCost
-		);
-
-	}
-	
-	Profiling::stop("populateEnemyStacks");
+	Profiling::stop("populateTargetStacks");
 	
 }
 
 /*
-Populates completely empty enemy bases.
-They are not part of enemy stacks. So need to be handled separately.
+Checks if the base is a hostile base without any vehicle.
 */
-void populateEmptyEnemyBaseTiles()
+static bool isEmptyEnemyBase(int baseId)
 {
-	Profiling::start("populateEmptyEnemyBaseTiles", "populateAIData");
-	
-	debug("populateEmptyEnemyBaseTiles - %s\n", MFactions[aiFactionId].noun_faction);
-	
-	aiData.emptyEnemyBaseIds.clear();
-	aiData.emptyEnemyBaseTiles.clear();
-	
+	return isHostile(aiFactionId, getBase(baseId)->faction_id) && !isVehicleAt(getBaseMapTile(baseId));
+}
+
+/*
+Selects the attack targets: the enemy stacks and the empty enemy bases in one list.
+The targets are taken in the order of the range from our bases until the budget counted in enemy vehicles plus bases is used up.
+A target is never split: the one that crosses the budget stays, the following ones are dropped.
+The dropped stacks are removed from the enemy stacks to skip their evaluation.
+Part of populateAttackTargets.
+*/
+void selectAttackTargets()
+{
+	Profiling::start("selectAttackTargets", "populateAttackTargets");
+
+	debug("selectAttackTargets - %s\n", MFactions[aiFactionId].noun_faction);
+
+	// candidates
+
+	std::vector<AttackTarget> candidates;
+
+	for (robin_hood::pair<MAP const*, EnemyStackInfo> &enemyStackEntry : aiData.enemyStacks)
+	{
+		MAP const *enemyStackTile = enemyStackEntry.first;
+		EnemyStackInfo &enemyStackInfo = enemyStackEntry.second;
+
+		candidates.emplace_back(enemyStackTile, enemyStackInfo.tileBaseId, enemyStackInfo.baseRange);
+
+	}
+
 	for (int baseId = 0; baseId < *BaseCount; baseId++)
 	{
-		BASE *base = getBase(baseId);
-		MAP *baseTile = getBaseMapTile(baseId);
-		
-		// not ours
-		
-		if (base->faction_id == aiFactionId)
+		if (!isEmptyEnemyBase(baseId))
 			continue;
-		
-		// unfriendly
-		
-		if (isFriendly(aiFactionId, base->faction_id))
-			continue;
-		
-		// empty
-		
-		if (isVehicleAt(baseTile))
-			continue;
-		
-		// store unprotected enemy base
-		
-		aiData.emptyEnemyBaseIds.push_back(baseId);
-		aiData.emptyEnemyBaseTiles.insert(baseTile);
-		
+
+		MAP const *baseTile = getBaseMapTile(baseId);
+
+		candidates.emplace_back(baseTile, baseId, aiData.getTileInfo(baseTile).nearestBaseRanges.at(TRIAD_AIR).value);
+
 	}
-	
-//	if (DEBUG)
-//	{
-//		for (int emptyEnemyBaseId : aiData.emptyEnemyBaseIds)
-//		{
-//			BASE *emptyEnemyBase = getBase(emptyEnemyBaseId);
-//			MAP *emptyEnemyBaseTile = getBaseMapTile(emptyEnemyBaseId);
-//			
-//			debug("\t%s %-25s\n", getLocationString(emptyEnemyBaseTile), emptyEnemyBase->name);
-//			
-//		}
-//		
-//	}
-	
-	Profiling::stop("populateEmptyEnemyBaseTiles");
-	
+
+	// order by range from our bases
+
+	std::sort
+	(
+		candidates.begin(),
+		candidates.end(),
+		[](AttackTarget const &a, AttackTarget const &b)
+		{
+			return a.baseRange != b.baseRange ? a.baseRange < b.baseRange : a.tile < b.tile;
+		}
+	);
+
+	// select by budget
+
+	aiData.attackTargets.clear();
+
+	int units = 0;
+	std::vector<MAP const *> droppedStackTiles;
+
+	for (AttackTarget &candidate : candidates)
+	{
+		if (units >= conf.ai_combat_target_budget)
+		{
+			if (candidate.getStack() != nullptr)
+			{
+				droppedStackTiles.push_back(candidate.tile);
+			}
+			continue;
+		}
+
+		units += candidate.getUnits();
+		aiData.attackTargets.push_back(candidate);
+
+	}
+
+	for (MAP const *droppedStackTile : droppedStackTiles)
+	{
+		aiData.enemyStacks.erase(droppedStackTile);
+	}
+
+	debug("\tcandidates=%d targets=%d units=%d budget=%d\n", (int)candidates.size(), (int)aiData.attackTargets.size(), units, conf.ai_combat_target_budget);
+
+	Profiling::stop("selectAttackTargets");
+
+}
+
+/*
+Populates the attack targets: the enemy stacks and the empty enemy bases in one list, each with its values.
+Must follow populateEnemyBaseInfos and populateCombatEffects.
+*/
+void populateAttackTargets()
+{
+	Profiling::start("populateAttackTargets", "populateAIData");
+
+	debug("populateAttackTargets - %s\n", MFactions[aiFactionId].noun_faction);
+
+	populateTargetStacks();
+	selectAttackTargets();
+	evaluateAttackTargets();
+
+	Profiling::stop("populateAttackTargets");
+
 }
 
 void populateCombatEffects()
@@ -3478,11 +3467,15 @@ void populateEnemyBaseProtectorWeights()
 	
 }
 
-void evaluateEnemyStacks()
+/*
+Evaluates the enemy stacks of the attack targets: unit cost, destruction gain, superiorities, combat effects.
+Part of populateAttackTargets.
+*/
+void evaluateAttackTargets()
 {
-	Profiling::start("evaluateEnemyStacks", "populateAIData");
+	Profiling::start("evaluateAttackTargets", "populateAttackTargets");
 	
-	debug("evaluateEnemyStacks - %s\n", MFactions[aiFactionId].noun_faction);
+	debug("evaluateAttackTargets - %s\n", MFactions[aiFactionId].noun_faction);
 	
 	std::array<FactionInfo, MaxPlayerNum> &factionInfos = aiData.factionInfos;
 	
@@ -3502,9 +3495,24 @@ void evaluateEnemyStacks()
 
 		debug("\t%s\n", getLocationString(enemyStackTile));
 
+		// averageUnitCost
+
+		SummaryStatistics unitCostSummary;
+		for (int vehiclePad0 : enemyStackInfo.vehiclePad0s)
+		{
+			VEH *vehicle = getVehicleByPad0(vehiclePad0);
+			if (vehicle == nullptr)
+				continue;
+
+			unitCostSummary.add(vehicle->cost());
+
+		}
+		enemyStackInfo.averageUnitCost = unitCostSummary.mean();
+		debug("\t\taverageUnitCost=%5.2f\n", enemyStackInfo.averageUnitCost);
+
 		// destructionGain
 
-		Profiling::start("calculate destructionGain", "evaluateEnemyStacks");
+		Profiling::start("calculate destructionGain", "evaluateAttackTargets");
 
 		SummaryStatistics destructionGainSummary;
 		destructionGainSummary.clear();
@@ -3530,7 +3538,7 @@ void evaluateEnemyStacks()
 
 		// superiorities
 		
-		Profiling::start("superiorities", "evaluateEnemyStacks");
+		Profiling::start("superiorities", "evaluateAttackTargets");
 		
 		if (isBaseAt(enemyStackTile))
 		{
@@ -3553,7 +3561,7 @@ void evaluateEnemyStacks()
 		
 		// maxTotalBombardmentEffect
 		
-		Profiling::start("maxTotalBombardmentEffect", "evaluateEnemyStacks");
+		Profiling::start("maxTotalBombardmentEffect", "evaluateAttackTargets");
 		
 		debug("\t\tmaxBombardmentTotalEffect\n");
 		
@@ -3613,7 +3621,7 @@ void evaluateEnemyStacks()
 
 		// calculate unit offense effects
 		
-		Profiling::start("calculate unit offense effects", "evaluateEnemyStacks");
+		Profiling::start("calculate unit offense effects", "evaluateAttackTargets");
 		
 		debug("\t\tunit offense effects\n");
 		
@@ -3748,7 +3756,7 @@ void evaluateEnemyStacks()
 		
 		// populate protectors
 
-		Profiling::start("populate protectors", "evaluateEnemyStacks");
+		Profiling::start("populate protectors", "evaluateAttackTargets");
 
 		for (int vehiclePad0 : enemyStackInfo.vehiclePad0s)
 		{
@@ -3764,7 +3772,7 @@ void evaluateEnemyStacks()
 		
 	}
 	
-	Profiling::stop("evaluateEnemyStacks");
+	Profiling::stop("evaluateAttackTargets");
 	
 }
 
@@ -4252,6 +4260,35 @@ static void runDefenseExperiment()
 }
 
 /*
+Writes the attack targets to the journal.
+*/
+void journalAttackTargets()
+{
+	if (!autoplay_journal_wanted())
+		return;
+
+	for (AttackTarget const &attackTarget : aiData.attackTargets)
+	{
+		EnemyStackInfo *stack = attackTarget.getStack();
+
+		autoplay_journal_target
+		(
+			aiFactionId,
+			getX(attackTarget.tile),
+			getY(attackTarget.tile),
+			attackTarget.baseId,
+			stack == nullptr ? 0 : static_cast<int>(stack->vehiclePad0s.size()),
+			attackTarget.getUnits(),
+			attackTarget.baseRange,
+			attackTarget.getDestroyGain(),
+			attackTarget.getCaptureGain()
+		);
+
+	}
+
+}
+
+/*
 Writes the defense computation of every base to the journal.
 Called after defenders are assigned.
 */
@@ -4502,6 +4539,7 @@ void evaluateBaseProbeDefense()
 		
 		double requiredEffect = sqrt(totalWeight);
 		baseInfo.probeData.requiredEffect = requiredEffect;
+		baseInfo.probeData.safeTime = safeTime;
 		
 		debug
 		(
@@ -4808,6 +4846,26 @@ void designUnits()
 		PLAN_COMBAT,
 		nullptr
 	);
+
+	// gravship probe: the only air probe
+
+	if (has_chassis(aiFactionId, CHS_GRAVSHIP))
+	{
+		proposeMultiplePrototypes
+		(
+			aiFactionId,
+			{CHS_GRAVSHIP},
+			{WPN_PROBE_TEAM},
+			{bestPrototypedArmor},
+			{
+				{},
+			},
+			bestReactor,
+			PLAN_COMBAT,
+			nullptr
+		);
+	}
+
 	
 	// --------------------------------------------------
 	// reinstate units

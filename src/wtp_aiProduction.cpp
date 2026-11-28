@@ -587,10 +587,11 @@ Non-combat roles (colony/former/crawler) are identified by their module weapon, 
 by being unarmed, so they are listed explicitly in MANAGED_UNIT_TYPES.
 
 Combat-classified units (isCombatUnit: nonzero weapon offense value) are managed by
-default, with two carve-outs for weapon types no evaluator actually prices:
+default, with one carve-out for weapon types no evaluator actually prices:
 - superweapons (planet buster and the other single-strike payloads) - UNMANAGED_COMBAT_WEAPON_TYPES
-- probes are only evaluated in their defensive (infantry chassis) role so far;
-  offensive probes (any other chassis) are not managed yet
+
+Probes are managed: defensive ones (infantry chassis) by the base threat,
+offensive ones (any other chassis) by their proportion to the combat vehicles.
 */
 // TODO add supply transport
 bool isManagedUnit(int unitId)
@@ -1068,6 +1069,7 @@ void suggestBaseProduction()
 	// evaluate combat units
 	
 	evaluateDefensiveProbeUnits();
+	evaluateOffensiveProbeUnits();
 	evaluatePodPoppingUnits();
 	evaluateBaseDefenseUnits();
 	evaluateBunkerDefenseUnits();
@@ -1971,7 +1973,12 @@ void evaluateDefensiveProbeUnits()
 }
 
 /*
-Simple proportion to current combat units.
+Offensive probes (any chassis but infantry) are moved by Thinker: WTP only keeps their number at a fixed proportion of the combat vehicles.
+The gain is a fraction of the average base gain times the share of the shortage: it fades out as the number approaches the proportion.
+The use of a probe is not valued: the proportion is the decision.
+The probes being built at the other bases count as present.
+The base builds the probe that reaches the nearest enemy base fastest, so the choice between the land, sea and air probe follows the reachability.
+Without an enemy base to reach there is no use for a probe: none is built.
 */
 void evaluateOffensiveProbeUnits()
 {
@@ -1983,114 +1990,112 @@ void evaluateOffensiveProbeUnits()
 	int baseId = productionDemand.baseId;
 	MAP *baseTile = getBaseMapTile(baseId);
 
-	// base new probe morale multiplier
-	double newProbeMoraleMultiplier = has_facility(FAC_COVERT_OPS_CENTER, baseId) ? 1.25 : 1.00;
+	// the required number
 
-	// scan combat units for protection
+	int requiredCount = static_cast<int>(std::round(conf.ai_production_offensive_probe_ratio * static_cast<double>(aiData.combatVehicleIds.size())));
+
+	if (requiredCount <= 0)
+	{
+		Profiling::stop("evaluateOffensiveProbeUnits");
+		return;
+	}
+
+	// the present probes and the probes being built at the other bases
+
+	int probeCount = 0;
+
+	for (int vehicleId : aiData.vehicleIds)
+	{
+		if (isProbeVehicle(vehicleId) && !isInfantryVehicle(vehicleId))
+		{
+			probeCount++;
+		}
+	}
+
+	for (int otherBaseId : aiData.baseIds)
+	{
+		int item = Bases[otherBaseId].queue_items[0];
+
+		if (otherBaseId != baseId && item >= 0 && isProbeUnit(item) && !isInfantryUnit(item))
+		{
+			probeCount++;
+		}
+
+	}
+
+	double shortage = std::min(1.0, static_cast<double>(requiredCount - probeCount) / static_cast<double>(requiredCount));
+
+	if (shortage <= 0.0)
+	{
+		debug("\tenough probes: %d of %d\n", probeCount, requiredCount);
+		Profiling::stop("evaluateOffensiveProbeUnits");
+		return;
+	}
+
+	// the probe that reaches the nearest enemy base fastest
+
+	int bestUnitId = -1;
+	double bestTravelTime = INF;
+
 	for (int unitId : aiFactionInfo->buildableUnitIds)
 	{
-		UNIT *unit = getUnit(unitId);
-
-		// defensive probe
-
-		if (!(isInfantryUnit(unitId) && isProbeUnit(unitId)))
+		if (!isProbeUnit(unitId) || isInfantryUnit(unitId))
 			continue;
-
-		// exclude those base cannot produce
 
 		if (!isBaseCanBuildUnit(baseId, unitId))
 			continue;
 
-		// seek for best target base gain
+		double travelTime = INF;
 
-		double bestGain = 0.0;
-
-		for (int targetBaseId : aiData.baseIds)
+		for (int enemyBaseId = 0; enemyBaseId < *BaseCount; enemyBaseId++)
 		{
-			MAP *targetBaseTile = getBaseMapTile(targetBaseId);
-			BaseInfo &targetBaseInfo = aiData.getBaseInfo(targetBaseId);
-			BaseProbeData &targetBaseProbeData = targetBaseInfo.probeData;
-
-			if (targetBaseProbeData.isSatisfied(false))
+			if (isFriendly(aiFactionId, getBase(enemyBaseId)->faction_id))
 				continue;
 
-			double travelTime = getUnitApproachTime(aiFactionId, unitId, baseTile, targetBaseTile);
-			double travelTimeCoefficient = getExponentialCoefficient(conf.ai_base_threat_travel_time_scale, travelTime);
-
-			// probe
-
-			double combatEffect = newProbeMoraleMultiplier;
-			double winningProbability = getWinningProbability(combatEffect);
-			double unitProbeGain = techStealGain * winningProbability;
-			double probeGain = unitProbeGain * travelTimeCoefficient;
-
-			double upkeep = getResourceScore(-getUnitSupport(unitId), 0.0);
-			double upkeepGain = getGainIncome(upkeep);
-
-			// combined
-
-			double gain =
-				+ probeGain
-				+ upkeepGain
-			;
-
-			bestGain = std::max(bestGain, gain);
-
-			debug
-			(
-				"\t\t%-32s"
-				" %-25s"
-				" travelTime=%7.2f"
-				" travelTimeCoefficient=%5.2f"
-				" combatEffect=%5.2f"
-				" winningProbability=%5.2f"
-				" unitProbeGain=%5.2f"
-				" probeGain=%5.2f"
-				" upkeepGain=%5.2f"
-				" gain=%7.2f"
-				"\n"
-				, unit->name
-				, Bases[targetBaseId].name
-				, travelTime
-				, travelTimeCoefficient
-				, combatEffect
-				, winningProbability
-				, unitProbeGain
-				, probeGain
-				, upkeepGain
-				, gain
-			);
+			travelTime = std::min(travelTime, getUnitApproachTime(aiFactionId, unitId, baseTile, getBaseMapTile(enemyBaseId)));
 
 		}
 
-		// priority
-
-		double rawPriority = getItemPriority(unitId, bestGain);
-		double priority =
-			conf.ai_production_base_probe_priority
-			* rawPriority
-		;
-
-		// add production
-
-		productionDemand.addItemPriority(unitId, priority);
-
-		debug
-		(
-			"\t%-32s"
-			" priority=%5.2f   |"
-			" ai_production_base_probe_priority=%5.2f"
-			" bestGain=%5.2f"
-			" rawPriority=%5.2f"
-			"\n"
-			, Units[unitId].name
-			, priority
-			, conf.ai_production_base_probe_priority
-			, bestGain
-			, rawPriority
-		);
+		if (travelTime < bestTravelTime)
+		{
+			bestUnitId = unitId;
+			bestTravelTime = travelTime;
+		}
 
 	}
+
+	if (bestUnitId == -1)
+	{
+		debug("\tno probe reaches an enemy base\n");
+		Profiling::stop("evaluateOffensiveProbeUnits");
+		return;
+	}
+
+	// priority
+
+	double travelTimeCoefficient = getExponentialCoefficient(conf.ai_combat_travel_time_scale, bestTravelTime);
+
+	double gain = conf.ai_production_offensive_probe_gain * aiData.factionInfos.at(aiFactionId).averageBaseGain * shortage * travelTimeCoefficient;
+	double priority = getItemPriority(bestUnitId, gain);
+
+	productionDemand.addItemPriority(bestUnitId, priority);
+
+	debug
+	(
+		"\t%-32s"
+		" priority=%5.2f   |"
+		" ai_production_offensive_probe_gain=%5.2f"
+		" probeCount=%d requiredCount=%d shortage=%5.2f"
+		" travelTime=%7.2f travelTimeCoefficient=%5.2f"
+		" gain=%7.2f"
+		"\n"
+		, Units[bestUnitId].name
+		, priority
+		, conf.ai_production_offensive_probe_gain
+		, probeCount, requiredCount, shortage
+		, bestTravelTime, travelTimeCoefficient
+		, gain
+	);
 
 	Profiling::stop("evaluateOffensiveProbeUnits");
 

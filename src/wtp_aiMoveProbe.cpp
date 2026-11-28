@@ -1,3 +1,136 @@
+#pragma GCC diagnostic ignored "-Wshadow"
+
+#include "wtp_aiMoveProbe.h"
+
+#include <algorithm>
+
+#include "wtp_aiRoute.h"
+#include "wtp_aiMove.h"
+#include "wtp_aiMoveCombat.h"
+#include "wtp_ai.h"
+#include "wtp_autoplay.h"
+
+/*
+Assigns the probes every faction turn.
+*/
+void moveProbeStrategy()
+{
+	Profiling::start("moveProbeStrategy", "moveStrategy");
+
+	assignDefensiveProbes();
+
+	Profiling::stop("moveProbeStrategy");
+
+}
+
+/*
+A defensive probe is an infantry chassis probe: it is slow and stays at a base to protect it from enemy probes.
+*/
+bool isDefensiveProbeVehicle(int vehicleId)
+{
+	return isProbeVehicle(vehicleId) && isInfantryVehicle(vehicleId);
+}
+
+/*
+Assigns the defensive probes to the bases that need protection against enemy probes.
+The vehicle and base pair with the highest priority is assigned first; a base stops asking for probes when its required effect is provided.
+priority = stolen technology gain * share of the required effect the probe provides * travel time coefficient
+The travel time is lightly penalized when under the time the nearest enemy probe needs to arrive (safe time) and severely when over it.
+The probe holds at the base: it relocates when the front line changes and another base needs it more.
+*/
+void assignDefensiveProbes()
+{
+	debug("assignDefensiveProbes - %s\n", MFactions[aiFactionId].noun_faction);
+
+	struct ProbeOption
+	{
+		int vehicleId;
+		int baseId;
+		double priority;
+		double travelTime;
+	};
+
+	std::vector<ProbeOption> options;
+
+	for (int vehicleId : aiData.vehicleIds)
+	{
+		if (!isDefensiveProbeVehicle(vehicleId) || !isVehicleAvailable(vehicleId))
+			continue;
+
+		double combatEffect = getVehicleMoraleMultiplier(vehicleId);
+
+		for (int baseId : aiData.baseIds)
+		{
+			MAP *baseTile = getBaseMapTile(baseId);
+			BaseProbeData &probeData = aiData.getBaseInfo(baseId).probeData;
+
+			if (probeData.requiredEffect <= 0.0)
+				continue;
+
+			if (!isVehicleDestinationReachable(vehicleId, baseTile))
+				continue;
+
+			double travelTime = getVehicleTravelTime(vehicleId, baseTile, false);
+			if (travelTime == INF)
+				continue;
+
+			double criticalTravelTime =
+				travelTime <= probeData.safeTime
+					? 0.1 * travelTime
+					: 0.1 * probeData.safeTime + (travelTime - probeData.safeTime)
+			;
+
+			double travelTimeCoefficient = getExponentialCoefficient(conf.ai_base_threat_travel_time_scale, criticalTravelTime);
+
+			double priority = aiFactionInfo->stolenTechnologyGain * (combatEffect / probeData.requiredEffect) * travelTimeCoefficient;
+
+			options.push_back({vehicleId, baseId, priority, travelTime});
+
+		}
+
+	}
+
+	std::sort(options.begin(), options.end(), [](ProbeOption const &a, ProbeOption const &b) { return a.priority > b.priority; });
+
+	robin_hood::unordered_flat_set<int> assignedVehicleIds;
+
+	for (ProbeOption const &option : options)
+	{
+		if (assignedVehicleIds.contains(option.vehicleId))
+			continue;
+
+		MAP *baseTile = getBaseMapTile(option.baseId);
+		BaseProbeData &probeData = aiData.getBaseInfo(option.baseId).probeData;
+
+		if (probeData.isSatisfied(false))
+			continue;
+
+		// the vehicle cannot get there
+
+		if (!transitVehicle(Task(option.vehicleId, TT_HOLD, baseTile)))
+			continue;
+
+		for (Task &task : getTaskHeap(option.vehicleId).tasks)
+		{
+			task.priority = option.priority;
+		}
+
+		assignedVehicleIds.insert(option.vehicleId);
+		probeData.addVehicle(option.vehicleId, getVehicleMapTile(option.vehicleId) == baseTile);
+
+		autoplay_journal_assignment("probe", option.vehicleId, getX(baseTile), getY(baseTile), option.priority, option.travelTime);
+
+		debug
+		(
+			"\t[%4d] %s -> %-25s priority=%5.2f travelTime=%7.2f\n"
+			, option.vehicleId, getVehiclePad0LocationNameString(option.vehicleId), Bases[option.baseId].name
+			, option.priority, option.travelTime
+		);
+
+	}
+
+}
+
 // #pragma GCC diagnostic ignored "-Wshadow"
 //
 // #include "wtp_aiMoveCombat.h"

@@ -200,6 +200,7 @@ void Data::clear()
 	seaTransportRequestCounts.clear();
 	transportControl.clear();
 	tasks.clear();
+	taskedVehiclePad0s.clear();
 
 }
 
@@ -2849,6 +2850,83 @@ void EnemyStackInfo::computeAttackParameters()
 	
 }
 
+// AttackTarget
+
+EnemyStackInfo *AttackTarget::getStack() const
+{
+	robin_hood::unordered_flat_map<MAP const*, EnemyStackInfo>::iterator stackIterator = aiData.enemyStacks.find(this->tile);
+
+	if (stackIterator == aiData.enemyStacks.end() || stackIterator->second.vehiclePad0s.empty())
+		return nullptr;
+
+	return &(stackIterator->second);
+
+}
+
+int AttackTarget::getUnits() const
+{
+	EnemyStackInfo *stack = this->getStack();
+
+	return (stack == nullptr ? 0 : static_cast<int>(stack->vehiclePad0s.size())) + (this->isBase() ? 1 : 0);
+
+}
+
+double AttackTarget::getDestroyGain() const
+{
+	EnemyStackInfo *stack = this->getStack();
+
+	if (stack == nullptr)
+		return 0.0;
+	
+	// the sum over the current defenders
+	
+	double destroyGain = 0.0;
+	
+	for (int vehiclePad0 : stack->vehiclePad0s)
+	{
+		int vehicleId = getVehicleIdByPad0(vehiclePad0);
+		if (!(vehicleId >= 0 && vehicleId < *VehCount))
+			continue;
+		
+		destroyGain += getVehicleDestructionGain(vehicleId);
+		
+	}
+	
+	return destroyGain;
+
+}
+
+double AttackTarget::getCaptureGain() const
+{
+	return this->isBase() ? aiData.getBaseInfo(this->baseId).captureGain : 0.0;
+}
+
+double AttackTarget::getGain() const
+{
+	return this->getDestroyGain() + this->getCaptureGain();
+}
+
+bool AttackTarget::isUnitCanMeleeAttack(int unitId, MAP *position) const
+{
+	EnemyStackInfo *stack = this->getStack();
+
+	return stack != nullptr && stack->isUnitCanMeleeAttackStack(unitId, position);
+
+}
+
+bool AttackTarget::isUnitCanArtilleryAttack(int unitId, MAP *position) const
+{
+	EnemyStackInfo *stack = this->getStack();
+
+	return stack != nullptr && stack->isUnitCanArtilleryAttackStack(unitId, position);
+
+}
+
+bool AttackTarget::isUnitCanCapture(int unitId) const
+{
+	return this->isBase() && isUnitCanCaptureBase(unitId, const_cast<MAP *>(this->tile));
+}
+
 // TerraformingRequest
 
 TerraformingRequest::TerraformingRequest(MAP *_tile, TERRAFORMING_OPTION const *_option, FormerItem _action, double _incomeGain)
@@ -2856,21 +2934,6 @@ TerraformingRequest::TerraformingRequest(MAP *_tile, TERRAFORMING_OPTION const *
 {
 	this->terraformingTime = Terraform[this->action].rate;
 	this->formerGain = getGainIncomeGrowth(this->incomeGain / static_cast<double>(this->terraformingTime));
-}
-
-CombatRequest::CombatRequest(CombatRequestType _type, MAP const *_tile, int _vehicleId, double _gain)
-: type(_type), tile(_tile), vehicleId(_vehicleId), gain(_gain)
-{
-}
-
-CombatRequest::CombatRequest(CombatRequestType _type, MAP const *_tile, int _vehicleId)
-: CombatRequest(_type, _tile, _vehicleId, 0.0)
-{
-}
-
-CombatRequest::CombatRequest(CombatRequestType _type, MAP const *_tile)
-: CombatRequest(_type, _tile, -1, 0.0)
-{
 }
 
 // utility methods
@@ -4149,7 +4212,7 @@ void disbandUnneededVehicles()
 
 		// does not have task
 
-		if (hasTask(vehicleId))
+		if (hasBeenTasked(vehicleId))
 			continue;
 
 		// internal sea
@@ -4238,6 +4301,11 @@ void disbandExcessEmptyTransports()
 
 /**
 Checks if unit can capture given base in general.
+Follows the conquer rules of order_veh (veh_action.cpp) for a base of another faction:
+- a unit without offense cannot capture (not a combat unit)
+- an air unit with range cannot capture (needlejet, copter, missile)
+- a sea unit captures only a sea base
+- a land unit captures only a land base: the amphibious ability is not used, all land units are treated as not amphibious
 */
 bool isUnitCanCaptureBase(int unitId, MAP *baseTile)
 {
@@ -4245,28 +4313,25 @@ bool isUnitCanCaptureBase(int unitId, MAP *baseTile)
 	int triad = unit->triad();
 	bool baseTileOcean = is_ocean(baseTile);
 	
+	// combat unit
+	
+	if (!isCombatUnit(unitId))
+		return false;
+	
 	switch (triad)
 	{
 	case TRIAD_AIR:
 		
-		// some air chassis cannot capture base
+		// air unit with range cannot capture base
 		
-		switch (unit->chassis_id)
-		{
-		case CHS_NEEDLEJET:
-		case CHS_COPTER:
-		case CHS_MISSILE:
+		if (unit->range() != 0)
 			return false;
-			break;
-		default:
-			break;
-		}
 		
 		break;
 	
 	case TRIAD_SEA:
 		
-		// sea unit can not capture land base
+		// sea unit can capture only sea base
 		
 		if (!baseTileOcean)
 			return false;
@@ -4275,9 +4340,9 @@ bool isUnitCanCaptureBase(int unitId, MAP *baseTile)
 		
 	case TRIAD_LAND:
 		
-		// non-amphibious land unit can not capture sea base
+		// land unit can capture only land base
 		
-		if (baseTileOcean && !isUnitHasAbility(unitId, ABL_AMPHIBIOUS))
+		if (baseTileOcean)
 			return false;
 		
 		break;
@@ -5044,6 +5109,96 @@ MapDoubleValue getMeleeAttackPosition(int unitId, MAP const *origin, MAP const *
 MapDoubleValue getMeleeAttackPosition(int  vehicleId, MAP const *target)
 {
 	return getMeleeAttackPosition(getVehicle(vehicleId)->unit_id, getVehicleMapTile(vehicleId), target);
+}
+
+/*
+Finds the attack position closest to the vehicle by its own travel time.
+Unlike getMeleeAttackPosition, which estimates with the landmark approach time, it uses the travel time of our own vehicle:
+the estimate refined by the A* path finding for short routes with blocks and ZoC.
+*/
+MapDoubleValue getVehicleMeleeAttackPosition(int vehicleId, MAP const *target)
+{
+	int unitId = getVehicle(vehicleId)->unit_id;
+	TileInfo &targetTileInfo = aiData.getTileInfo(target);
+	
+	MapDoubleValue closestAttackPosition(nullptr, INF);
+	
+	for (TileInfo *positionTileInfo : targetTileInfo.adjacentTileInfos)
+	{
+		MAP *positionTile = positionTileInfo->tile;
+		
+		// not blocked
+		
+		if (positionTileInfo->blocks.at(aiFactionId))
+			continue;
+		
+		// can melee attack
+		
+		if (!isUnitCanMeleeAttack(aiFactionId, unitId, positionTile, target, false))
+			continue;
+		
+		// travelTime (infinite if not reachable)
+		
+		double travelTime = getVehicleTravelTime(vehicleId, positionTile, false);
+		if (travelTime == INF)
+			continue;
+		
+		// update best
+		
+		if (travelTime < closestAttackPosition.value)
+		{
+			closestAttackPosition.tile = positionTile;
+			closestAttackPosition.value = travelTime;
+		}
+		
+	}
+	
+	return closestAttackPosition;
+	
+}
+
+/*
+Finds the artillery attack position closest to the vehicle by its own travel time.
+*/
+MapDoubleValue getVehicleArtilleryAttackPosition(int vehicleId, MAP const *target)
+{
+	int unitId = getVehicle(vehicleId)->unit_id;
+	TileInfo &targetTileInfo = aiData.getTileInfo(target);
+
+	MapDoubleValue closestAttackPosition(nullptr, INF);
+
+	for (TileInfo *positionTileInfo : targetTileInfo.range2NoCenterTileInfos)
+	{
+		MAP *positionTile = positionTileInfo->tile;
+
+		// not blocked
+
+		if (positionTileInfo->blocks.at(aiFactionId))
+			continue;
+
+		// can artillery attack
+
+		if (!isUnitCanArtilleryAttack(unitId, positionTile))
+			continue;
+
+		// travelTime (infinite if not reachable)
+
+		double travelTime = getVehicleTravelTime(vehicleId, positionTile, false);
+		if (travelTime == INF)
+			continue;
+
+		// update best
+
+		if (travelTime < closestAttackPosition.value)
+		{
+			closestAttackPosition.tile = positionTile;
+			closestAttackPosition.value = travelTime;
+		}
+
+	}
+
+	return closestAttackPosition;
+
 }
 
 MapDoubleValue getArtilleryAttackPosition(int unitId, MAP const *origin, MAP const *target)

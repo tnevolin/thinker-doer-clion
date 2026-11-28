@@ -44,6 +44,8 @@ struct Task
 	double priority = 0.0;
 	int baseId = -1;
 	bool executed = false;
+	// an attack the vehicle falls back to when its primary task disappears: skipped if the vehicle is weakened
+	bool fallback = false;
 
 	Task(int _vehicleId, TaskType _type, MAP const *_destination, MAP const *_attackTarget, int _parameter);
 	Task(int _vehicleId, TaskType _type, MAP const *_destination, MAP const *_attackTarget);
@@ -63,6 +65,11 @@ struct Task
 	MAP *getAttackTarget();
 	int getDestinationRange();
 	char *toString();
+
+	// removes this task from the heap of its vehicle: the task must not be used afterwards
+	void complete();
+	// moves the vehicle into the empty base to capture it and completes this task
+	void captureBase(int vehicleId);
 
 	int execute();
 	int execute(int vehicleId);
@@ -90,6 +97,9 @@ struct Task
 TaskHeap &getTaskHeap(int  vehicleId);
 void setTask(Task task);
 bool hasTask(int vehicleId);
+// the vehicle was given a task this turn, even if it has completed it
+bool hasBeenTasked(int vehicleId);
+void setAirbaseReturnTask(int vehicleId);
 void deleteVehicleTasks(int vehicleId);
 Task *getTask(int vehicleId);
 

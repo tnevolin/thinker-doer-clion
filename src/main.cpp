@@ -1282,6 +1282,14 @@ int option_handler(void* user, const char* section, const char* name, const char
     {
         cf->ai_production_base_probe_priority = atof(value);
     }
+    else if (MATCH("ai_production_offensive_probe_ratio"))
+    {
+        cf->ai_production_offensive_probe_ratio = atof(value);
+    }
+    else if (MATCH("ai_production_offensive_probe_gain"))
+    {
+        cf->ai_production_offensive_probe_gain = atof(value);
+    }
     else if (MATCH("ai_production_base_protection_priority"))
     {
         cf->ai_production_base_protection_priority = atof(value);
@@ -1496,10 +1504,6 @@ int option_handler(void* user, const char* section, const char* name, const char
     {
         cf->ai_combat_travel_time_scale = atof(value);
     }
-    else if (MATCH("ai_combat_priority_escape"))
-    {
-        cf->ai_combat_priority_escape = atof(value);
-    }
     else if (MATCH("ai_combat_priority_repair"))
     {
         cf->ai_combat_priority_repair = atof(value);
@@ -1512,41 +1516,13 @@ int option_handler(void* user, const char* section, const char* name, const char
     {
         cf->ai_combat_priority_monolith_upgrade = atof(value);
     }
-    else if (MATCH("ai_combat_priority_field_healing"))
-    {
-        cf->ai_combat_priority_field_healing = atof(value);
-    }
-    else if (MATCH("ai_combat_priority_base_protection"))
-    {
-        cf->ai_combat_priority_base_protection = atof(value);
-    }
-    else if (MATCH("ai_combat_priority_base_healing"))
-    {
-        cf->ai_combat_priority_base_healing = atof(value);
-    }
     else if (MATCH("ai_combat_attack_priority_base"))
     {
         cf->ai_combat_attack_priority_base = atof(value);
     }
-    else if (MATCH("ai_combat_attack_bonus_alien_mind_worms"))
+    else if (MATCH("ai_combat_target_budget"))
     {
-        cf->ai_combat_attack_bonus_alien_mind_worms = atof(value);
-    }
-    else if (MATCH("ai_combat_attack_bonus_alien_spore_launcher"))
-    {
-        cf->ai_combat_attack_bonus_alien_spore_launcher = atof(value);
-    }
-    else if (MATCH("ai_combat_attack_bonus_alien_fungal_tower"))
-    {
-        cf->ai_combat_attack_bonus_alien_fungal_tower = atof(value);
-    }
-    else if (MATCH("ai_combat_attack_bonus_hostile"))
-    {
-        cf->ai_combat_attack_bonus_hostile = atof(value);
-    }
-    else if (MATCH("ai_combat_priority_pod"))
-    {
-        cf->ai_combat_priority_pod = atof(value);
+        cf->ai_combat_target_budget = atoi(value);
     }
     else if (MATCH("ai_combat_advantage"))
     {

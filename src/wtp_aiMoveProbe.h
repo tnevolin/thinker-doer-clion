@@ -1,3 +1,15 @@
+#pragma once
+
+// probes are not combat vehicles: they have their own pass
+// defensive probes (infantry chassis) protect the bases against enemy probes
+// the other probes are left to Thinker
+
+void moveProbeStrategy();
+void assignDefensiveProbes();
+bool isDefensiveProbeVehicle(int vehicleId);
+
+// the old combat code below is kept as the reference for the offensive probes
+
 // #pragma once
 //
 // #include <float.h>

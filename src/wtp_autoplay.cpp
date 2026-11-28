@@ -739,6 +739,7 @@ E	turn faction | expected bombardment rounds, attacker artillery share, defender
 M	turn phase x y | altitude, rocky, moisture climate bits, owner, contour, items, landmarks
 W	turn victim inflicter | HP of damage the engine applied, HP the fights were expected to cost, fights (summed from the start, faction 0 is the natives)
 H	turn faction | HP healed back (summed from the start)
+G	turn faction x y | base id (-1 for a field stack), defenders, enemy units counted by the budget, range from our bases | destroy gain, capture gain (written during the faction turn)
 */
 static FILE* journalFile = nullptr;
 
@@ -962,6 +963,15 @@ void autoplay_journal_assignment(char const* type, int vehicleId, int requestX, 
 	VEH* vehicle = &Vehs[vehicleId];
 	fprintf(journalFile, "A\t%d\t%d\t%s\t%d\t%s\t%d\t%d\t%d\t%d\t%.4f\t%.2f\n",
 		*CurrentTurn, vehicle->faction_id, type, vehicleId, vehicle->name(), vehicle->x, vehicle->y, requestX, requestY, gain, travelTime);
+}
+
+void autoplay_journal_target(int factionId, int x, int y, int baseId, int defenders, int units, int baseRange, double destroyGain, double captureGain)
+{
+	if (!journalFile)
+		return;
+
+	fprintf(journalFile, "G\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%.4f\t%.4f\n",
+		*CurrentTurn, factionId, x, y, baseId, defenders, units, baseRange, destroyGain, captureGain);
 }
 
 void autoplay_journal_unfulfilled(int factionId, char const* type, int requestX, int requestY, double gain)

@@ -1906,7 +1906,7 @@ bool isRepairableVehicle(int vehicleId)
 {
 	assert(vehicleId >= 0 && vehicleId < *VehCount);
 	// not ogre
-	return !isOgreVehicle(Vehs[vehicleId].unit_id);
+	return !isOgreUnit(Vehs[vehicleId].unit_id);
 }
 
 // Checks if vehicle interacts with monolith
@@ -1914,7 +1914,7 @@ bool isMonolithInteractingVehicle(int vehicleId)
 {
 	assert(vehicleId >= 0 && vehicleId < *VehCount);
 	// not air, not ogre
-	return Vehs[vehicleId].triad() != TRIAD_AIR && !isOgreVehicle(Vehs[vehicleId].unit_id);
+	return Vehs[vehicleId].triad() != TRIAD_AIR && !isOgreUnit(Vehs[vehicleId].unit_id);
 }
 
 // Checks if vehicle can be promoted by monolith
@@ -8463,6 +8463,24 @@ bool isRangedAirUnit(int unitId)
 bool isRangedAirVehicle(int vehicleId)
 {
 	return isRangedAirUnit(Vehs[vehicleId].unit_id);
+}
+
+/*
+Needlejet and copter: fly out of an airbase and have to return to an airbase.
+A missile is destroyed by the attack and a gravship stays in the air.
+*/
+bool isReturningAirVehicle(int vehicleId)
+{
+	int chassisId = Units[Vehs[vehicleId].unit_id].chassis_id;
+	return chassisId == CHS_NEEDLEJET || chassisId == CHS_COPTER;
+}
+
+/*
+Copter: the only air vehicle whose attack costs one move, so it can attack several times a turn.
+*/
+bool isCopterVehicle(int vehicleId)
+{
+	return Units[Vehs[vehicleId].unit_id].chassis_id == CHS_COPTER;
 }
 
 char * getAbilitiesString(int ability_flags)

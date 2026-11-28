@@ -168,6 +168,7 @@ void precomputeRouteData();
 
 void populateImpediments(int factionId);
 void populateAirbases(int factionId);
+MAP *getNearestAirbase(int factionId, MAP const *tile);
 void populateUnitAirClusters(int factionId, int chassisId, int unitSpeed);
 void populateSeaTransportWaitTimes(int factionId);
 void populateSeaCombatClusters(int factionId);

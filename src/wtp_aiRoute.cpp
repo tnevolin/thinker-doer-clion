@@ -217,6 +217,30 @@ void populateImpediments(int factionId)
 /**
 Airbases are collected every turn: airbase improvements, territory borders and carrier positions change without a base event.
 */
+/*
+Finds the nearest airbase of the faction (a base, an airbase or a carrier) by map range; nullptr if there is none.
+*/
+MAP *getNearestAirbase(int factionId, MAP const *tile)
+{
+	MAP *nearestAirbase = nullptr;
+	int nearestRange = INT_MAX;
+
+	for (MAP *airbase : factionMovementInfos.at(factionId).airbases)
+	{
+		int range = getRange(tile, airbase);
+
+		if (range < nearestRange)
+		{
+			nearestAirbase = airbase;
+			nearestRange = range;
+		}
+
+	}
+
+	return nearestAirbase;
+
+}
+
 void populateAirbases(int factionId)
 {
 	Profiling::start("populateAirbases", "precomputeRouteData");
@@ -2541,18 +2565,38 @@ double getUnitTravelTime(int  factionId, int  unitId, int unitSpeed, MAP const* 
 	return travelTime;
 	
 }
+/*
+The exact path computation takes a land unit on an ocean tile as aboard a transport.
+A land vehicle in a sea base is not: the exact computation does not apply to it and the approximate time is used.
+*/
+static bool isLandVehicleOnOceanWithoutTransport(int vehicleId, MAP const *org)
+{
+	return
+		getVehicle(vehicleId)->triad() == TRIAD_LAND
+		&&
+		org == getVehicleMapTile(vehicleId)
+		&&
+		is_ocean(const_cast<MAP *>(org))
+		&&
+		getVehicleTransportId(vehicleId) == -1
+	;
+}
+
 double getVehicleTravelTime(int vehicleId, MAP const *org, MAP const *dst, bool attack)
 {
 	VEH &vehicle = Vehs[vehicleId];
 	int unitSpeed = getVehicleSpeed(vehicleId);
+
+	if (isLandVehicleOnOceanWithoutTransport(vehicleId, org))
+	{
+		return isUnitDestinationReachable(vehicle.unit_id, org, dst) ? getUnitApproachTime(vehicle.faction_id, vehicle.unit_id, org, dst) : INF;
+	}
+
 	return getUnitTravelTime(vehicle.faction_id, vehicle.unit_id, unitSpeed, org, dst, attack);
 }
 double getVehicleTravelTime(int  vehicleId, MAP const* dst, bool  attack)
 {
-	VEH &vehicle = Vehs[vehicleId];
-	int speed = getVehicleSpeed(vehicleId);
-	MAP *vehicleTile = getVehicleMapTile(vehicleId);
-	return getUnitTravelTime(vehicle.faction_id, vehicle.unit_id, speed, vehicleTile, dst, attack);
+	return getVehicleTravelTime(vehicleId, getVehicleMapTile(vehicleId), dst, attack);
 }
 
 // ==================================================

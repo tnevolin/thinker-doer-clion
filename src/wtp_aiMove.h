@@ -6,6 +6,9 @@ enum ENEMY_MOVE_RETURN_VALUE
 {
 	EM_SYNC = 0,
 	EM_DONE = 1,
+	// internal: the task found nothing to do and removed itself: the vehicle goes on to its next task or to the default move
+	// never returned to the engine
+	EM_NEXT = 2,
 };
 
 struct SeaTransit

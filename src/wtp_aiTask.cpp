@@ -5,6 +5,7 @@
 #include "wtp_mod.h"
 #include "wtp_aiMove.h"
 #include "wtp_aiMoveCombat.h"
+#include "wtp_aiRoute.h"
 
 static char const *taskTypeNames[]
 {
@@ -45,6 +46,35 @@ Task *TaskHeap::get()
 }
 
 // Task
+
+// the relative damage above which a vehicle does not take a fallback attack
+static double constexpr FALLBACK_ATTACK_MAX_RELATIVE_DAMAGE = 0.5;
+
+// the relative health below which a copter does not attack if it cannot return to an airbase the same turn
+// it loses health every turn in the field: a weaker one would not survive the turn
+static double constexpr COPTER_FIELD_MIN_RELATIVE_HEALTH = 0.7;
+
+/*
+A copter attack costs one move. The copter attacks if it can still return to an airbase the same turn
+or is healthy enough to spend the turn in the field.
+*/
+static bool isCopterAttackSafe(int vehicleId)
+{
+	MAP *vehicleTile = getVehicleMapTile(vehicleId);
+	MAP *airbase = getNearestAirbase(aiFactionId, vehicleTile);
+
+	if (airbase != nullptr)
+	{
+		int returnMoves = getRange(vehicleTile, airbase) * Rules->move_rate_roads;
+
+		if (getVehicleRemainingMoves(vehicleId) - Rules->move_rate_roads >= returnMoves)
+			return true;
+
+	}
+
+	return getVehicleRelativeHealth(vehicleId) >= COPTER_FIELD_MIN_RELATIVE_HEALTH;
+
+}
 
 Task::Task(int  _vehicleId, TaskType  _type, MAP const *_destination, MAP const *_attackTarget, int  _parameter)
 : vehiclePad0(Vehs[_vehicleId].pad_0), type(_type), destination(const_cast<MAP *>(_destination)), attackTarget(const_cast<MAP *>(_attackTarget)), parameter(_parameter)
@@ -247,9 +277,9 @@ int Task::execute()
 		return EM_DONE;
 	}
 
-	int returnValue = execute(vehicleId);
+	// the task may remove itself, so it is marked before it runs
 	this->executed = true;
-	return returnValue;
+	return execute(vehicleId);
 
 }
 
@@ -364,6 +394,66 @@ int Task::executeAction(int  vehicleId)
 	
 }
 
+void Task::complete()
+{
+	robin_hood::unordered_flat_map<int, TaskHeap>::iterator heapIterator = aiData.tasks.find(this->vehiclePad0);
+
+	if (heapIterator == aiData.tasks.end())
+		return;
+
+	std::vector<Task> &heapTasks = heapIterator->second.tasks;
+
+	for (std::vector<Task>::iterator taskIterator = heapTasks.begin(); taskIterator != heapTasks.end(); taskIterator++)
+	{
+		if (&*taskIterator == this)
+		{
+			heapTasks.erase(taskIterator);
+			break;
+		}
+	}
+
+	if (heapTasks.empty())
+	{
+		aiData.tasks.erase(heapIterator);
+	}
+
+}
+
+void Task::captureBase(int vehicleId)
+{
+	setMoveTo(vehicleId, attackTarget);
+
+	// the move captures the base and completes the task: the vehicle goes on to its next task or to the default move
+
+	complete();
+
+}
+
+/*
+Checks if the faction of the vehicle is hostile to whoever is at the attack target: the vehicles or, if none, the base.
+Relations can change during the turn and attacking a non hostile faction triggers a vendetta.
+A target with nobody there is left to the attack logic.
+*/
+static bool isAttackTargetHostile(int vehicleId, MAP const *target)
+{
+	int factionId = getVehicle(vehicleId)->faction_id;
+	int targetFactionId = veh_who(getX(target), getY(target));
+
+	if (targetFactionId == -1)
+	{
+		int baseId = base_at(getX(target), getY(target));
+
+		if (baseId == -1)
+			return true;
+
+		targetFactionId = Bases[baseId].faction_id;
+
+	}
+
+	return isHostile(factionId, targetFactionId);
+
+}
+
 int Task::executeNone(int)
 {
 	debug("Task::executeNone\n");
@@ -376,6 +466,7 @@ int Task::executeKill(int vehicleId)
 {
 	debug("Task::executeKill\n");
 
+	complete();
 	mod_veh_kill(vehicleId);
 	return EM_DONE;
 
@@ -386,6 +477,7 @@ int Task::executeSkip(int vehicleId)
 	debug("Task::executeSkip\n");
 
 	mod_veh_skip(vehicleId);
+	complete();
 	return EM_DONE;
 
 }
@@ -406,6 +498,7 @@ int Task::executeBuild(int vehicleId)
 		if (map_has_item(adjacentTile, BIT_BASE_IN_TILE))
 		{
 			mod_veh_skip(vehicleId);
+			complete();
 			return EM_DONE;
 		}
 
@@ -429,6 +522,9 @@ int Task::executeBuild(int vehicleId)
 
 	// build base
 
+	// the colony is consumed
+
+	complete();
 	action_build(vehicleId, 0);
 
 	return EM_DONE;
@@ -554,7 +650,9 @@ int Task::executeTerraformingAction(int vehicleId)
 
 	// execute terraforming action
 
-	setTerraformingAction(vehicleId, this->parameter);
+	int action = this->parameter;
+	complete();
+	setTerraformingAction(vehicleId, action);
 	return EM_SYNC;
 
 }
@@ -565,7 +663,9 @@ int Task::executeOrder(int vehicleId)
 
 	// set order
 
-	setVehicleOrder(vehicleId, this->parameter);
+	int order = this->parameter;
+	complete();
+	setVehicleOrder(vehicleId, order);
 	return EM_DONE;
 
 }
@@ -590,6 +690,7 @@ int Task::executeHold(int vehicleId)
 
 	// complete move
 
+	complete();
 	return EM_DONE;
 
 }
@@ -604,6 +705,7 @@ int Task::executeAlert(int vehicleId)
 
 	// complete move
 
+	complete();
 	return EM_DONE;
 
 }
@@ -615,6 +717,7 @@ int Task::executeMove(int vehicleId)
 	// set order
 
 	mod_veh_skip(vehicleId);
+	complete();
 	return EM_DONE;
 
 }
@@ -641,6 +744,7 @@ int Task::executeArtifactContribute(int vehicleId)
 				// destroy vehicle and contribute to project
 
 				int mineralContribution = getArtifactMineralContribution(vehicleId);
+				complete();
 				killVehicle(vehicleId);
 				base->minerals_accumulated += mineralContribution;
 
@@ -655,6 +759,7 @@ int Task::executeArtifactContribute(int vehicleId)
 	// otherwise, skip
 
 	mod_veh_skip(vehicleId);
+	complete();
 	return EM_DONE;
 
 }
@@ -662,50 +767,80 @@ int Task::executeArtifactContribute(int vehicleId)
 int Task::executeAttack(int vehicleId)
 {
 	debug("Task::executeAttack\n");
-	
+
 	// check attackLocation
-	
+
 	if (attackTarget == nullptr)
 	{
-		mod_veh_skip(vehicleId);
-		return EM_DONE;
+		complete();
+		return EM_NEXT;
 	}
-	
+
+	// a fallback attack was valued for a healthy vehicle: a weakened one does not take it
+
+	if (fallback && getVehicleRelativeDamage(vehicleId) > FALLBACK_ATTACK_MAX_RELATIVE_DAMAGE)
+	{
+		complete();
+		return EM_NEXT;
+	}
+
+	// a copter does not attack if it would be stuck in the field too weak to survive it
+
+	if (isCopterVehicle(vehicleId) && !isCopterAttackSafe(vehicleId))
+	{
+		complete();
+		return EM_NEXT;
+	}
+
 	assert(isOnMap(attackTarget));
-	
+
+	// the target may not be hostile anymore
+
+	if (!isAttackTargetHostile(vehicleId, attackTarget))
+	{
+		complete();
+		return EM_NEXT;
+	}
+
 	// get base and vehicle at attackLocation
-	
+
 	bool baseAtAttackLocation = map_has_item(attackTarget, BIT_BASE_IN_TILE);
 	bool vehicleAtAttackLocation = map_has_item(attackTarget, BIT_VEH_IN_TILE);
-	
-	// empty base - move in
-	
-	if (baseAtAttackLocation && !vehicleAtAttackLocation)
-	{
-		setMoveTo(vehicleId, attackTarget);
-		return EM_SYNC;
-	}
-	
+
 	// nobody is there
-	
+
 	if (!vehicleAtAttackLocation)
 	{
-		mod_veh_skip(vehicleId);
-		return EM_DONE;
+		// empty base - capture it if the unit can
+
+		if (baseAtAttackLocation && isUnitCanCaptureBase(getVehicle(vehicleId)->unit_id, attackTarget))
+		{
+			captureBase(vehicleId);
+			return EM_SYNC;
+		}
+
+		// nothing to attack - the task is complete and the next one takes over
+
+		complete();
+		return EM_NEXT;
+
 	}
-	
+
 	// get defender
-	
+
 	int defenderVehicleId = veh_at(getX(attackTarget), getY(attackTarget));
-	
+
 	if (defenderVehicleId == -1)
-		return EM_DONE;
-	
+	{
+		complete();
+		return EM_NEXT;
+	}
+
 	// proceed with attack
-	
+
 	setMoveTo(vehicleId, attackTarget);
 	return EM_SYNC;
-	
+
 }
 
 int Task::executeLongRangeFire(int vehicleId)
@@ -716,31 +851,50 @@ int Task::executeLongRangeFire(int vehicleId)
 
 	if (attackTarget == nullptr)
 	{
-		mod_veh_skip(vehicleId);
-		return EM_DONE;
+		complete();
+		return EM_NEXT;
+	}
+
+	// a fallback attack was valued for a healthy vehicle: a weakened one does not take it
+
+	if (fallback && getVehicleRelativeDamage(vehicleId) > FALLBACK_ATTACK_MAX_RELATIVE_DAMAGE)
+	{
+		complete();
+		return EM_NEXT;
 	}
 
 	debug("\t^ %s\n", getLocationString(attackTarget));
+
+	// the target may not be hostile anymore
+
+	if (!isAttackTargetHostile(vehicleId, attackTarget))
+	{
+		complete();
+		return EM_NEXT;
+	}
 
 	// get base and vehicle at attackLocation
 
 	bool baseAtAttackLocation = map_has_item(attackTarget, BIT_BASE_IN_TILE);
 	bool vehicleAtAttackLocation = map_has_item(attackTarget, BIT_VEH_IN_TILE);
 
-	// empty base - move in
-
-	if (baseAtAttackLocation && !vehicleAtAttackLocation)
-	{
-		setMoveTo(vehicleId, attackTarget);
-		return EM_SYNC;
-	}
-
 	// nobody is there
 
 	if (!vehicleAtAttackLocation)
 	{
-		mod_veh_skip(vehicleId);
-		return EM_DONE;
+		// empty base - capture it if the unit can
+
+		if (baseAtAttackLocation && isUnitCanCaptureBase(getVehicle(vehicleId)->unit_id, attackTarget))
+		{
+			captureBase(vehicleId);
+			return EM_SYNC;
+		}
+
+		// nothing to attack - the task is complete and the next one takes over
+
+		complete();
+		return EM_NEXT;
+
 	}
 
 	// long range fire
@@ -753,14 +907,16 @@ int Task::executeLongRangeFire(int vehicleId)
 int Task::executeConvoy(int vehicleId)
 {
 	debug("Task::executeConvoy\n");
-	
+
 	// set order
 
 	// set_convoy uses ResType which is 1 bigger than BaseResType
-	set_convoy(vehicleId, static_cast<ResType>(parameter + 1));
+	int resourceType = parameter + 1;
+	complete();
+	set_convoy(vehicleId, static_cast<ResType>(resourceType));
 	setVehicleOrder(vehicleId, ORDER_CONVOY);
 	return EM_DONE;
-	
+
 }
 
 // static functions
@@ -785,6 +941,34 @@ void setTask(Task task)
 	TaskHeap &vehicleTaskHeap = aiData.tasks.at(vehicle.pad_0);
 	vehicleTaskHeap.add(task);
 
+	aiData.taskedVehiclePad0s.insert(vehicle.pad_0);
+
+}
+
+/*
+Sends a needlejet or copter to the nearest airbase.
+*/
+void setAirbaseReturnTask(int vehicleId)
+{
+	MAP *airbase = getNearestAirbase(aiFactionId, getVehicleMapTile(vehicleId));
+
+	if (airbase == nullptr)
+		return;
+
+	if (getVehicleMapTile(vehicleId) == airbase)
+	{
+		setTask(Task(vehicleId, TT_HOLD, airbase));
+	}
+	else
+	{
+		setTask(Task(vehicleId, TT_MOVE, airbase));
+	}
+
+}
+
+bool hasBeenTasked(int  vehicleId)
+{
+	return aiData.taskedVehiclePad0s.contains(Vehs[vehicleId].pad_0);
 }
 
 bool hasTask(int  vehicleId)

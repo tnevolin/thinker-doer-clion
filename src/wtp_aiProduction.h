@@ -92,6 +92,7 @@ void evaluateMilitaryFacilities();
 void evaluatePrototypingFacilities();
 
 void evaluateDefensiveProbeUnits();
+void evaluateOffensiveProbeUnits();
 void evaluateExpansionUnits();
 void evaluateTerraformUnits();
 void evaluateConvoyUnits();

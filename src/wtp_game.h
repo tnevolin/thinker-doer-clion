@@ -1490,6 +1490,8 @@ bool isFriendlyBaseInRangeHasFacility(int factionId, int x, int y, int range, Fa
 int getSupportCost(int factionId);
 bool isRangedAirUnit(int unitId);
 bool isRangedAirVehicle(int vehicleId);
+bool isReturningAirVehicle(int vehicleId);
+bool isCopterVehicle(int vehicleId);
 char * getAbilitiesString(int unitType);
 int getBaseItemBuildTime(int baseId, int item, bool countAccumulatedMinerals = false);
 bool isVehicleConvoying(int vehicleId);

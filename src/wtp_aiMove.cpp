@@ -7,6 +7,7 @@
 #include "wtp_aiRoute.h"
 #include "wtp_aiMoveArtifact.h"
 #include "wtp_aiMoveCombat.h"
+#include "wtp_aiMoveProbe.h"
 #include "wtp_aiMoveColony.h"
 #include "wtp_aiMoveFormer.h"
 #include "wtp_aiMoveCrawler.h"
@@ -47,6 +48,7 @@ void moveStrategy()
 	
 	moveArtifactStrategy();
 	moveCombatStrategy();
+	moveProbeStrategy();
 	moveColonyStrategy();
 	moveFormerStrategy();
 	moveCrawlerStrategy();
@@ -187,16 +189,50 @@ int enemyMoveVehicle(int vehicleId)
 	lastEnemyMoveVehicleX = vehicle->x;
 	lastEnemyMoveVehicleY = vehicle->y;
 	
-	// execute task
+	// execute tasks: a task that has nothing to do removes itself and the next one takes over
 	
-	Task * task = getTask(vehicleId);
-	
-	if (task != nullptr && task->type != TT_NONE)
+	bool returnTaskSet = false;
+
+	while (true)
 	{
-		return task->execute();
+		Task * task = getTask(vehicleId);
+
+		if (task == nullptr || task->type == TT_NONE)
+		{
+			// a copter does not stay in the field: it flies back to an airbase with the moves it has left
+
+			if (!returnTaskSet && isCopterVehicle(vehicleId) && !getVehicleMapTile(vehicleId)->is_airbase())
+			{
+				returnTaskSet = true;
+				setAirbaseReturnTask(vehicleId);
+				continue;
+			}
+
+			// a defensive probe stays put: Thinker would send it away from the base it protects
+
+			if (isDefensiveProbeVehicle(vehicleId))
+			{
+				setVehicleOrder(vehicleId, ORDER_HOLD);
+				return EM_DONE;
+			}
+
+			break;
+
+		}
+		
+		int returnValue = task->execute();
+		
+		if (returnValue != EM_NEXT)
+			return returnValue;
+		
+		// the vehicle has no moves left: it is done
+		
+		if (getVehicleRemainingMoves(vehicleId) <= 0)
+			return EM_DONE;
+		
 	}
 	
-	// unhandled cases fall to default
+	// no more tasks: fall to default
 	
 	return mod_enemy_move(vehicleId);
 	

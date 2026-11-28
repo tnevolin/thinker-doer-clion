@@ -164,9 +164,11 @@ void autoplay_journal_production(int baseId, int currentChoice, int currentBuild
 void autoplay_journal_defend(int baseId, int attackerKinds, double attackerPower, int defenders, bool sufficient, int probeUnitId, double probeEfficiency);
 // a bunker cleared by a former because its gain is not positive
 void autoplay_journal_bunker_removed(int factionId, int tileOwner, int x, int y, double gain);
-// a vehicle assigned to a request (type "defend", "pod"); the vehicle is not moved yet
+// a vehicle assigned to a request (type "defend", "pod", "capture", "repair", "attack"); the vehicle is not moved yet
 void autoplay_journal_assignment(char const* type, int vehicleId, int requestX, int requestY, double gain, double travelTime);
-// a request left without a vehicle after the assignment
+// an attack target of the faction: defenders, enemy units counted by the budget, range from our bases, destroy and capture gain
+void autoplay_journal_target(int factionId, int x, int y, int baseId, int defenders, int units, int baseRange, double destroyGain, double captureGain);
+// a request left without a vehicle after the assignment (type "defend", "pod", "capture")
 void autoplay_journal_unfulfilled(int factionId, char const* type, int requestX, int requestY, double gain);
 // a transit request of a land passenger waiting for a sea transport: passenger class, pickup and destination; transportId is -1 when no transport is assigned
 void autoplay_journal_transit(int vehicleId, char const* passengerClass, int originX, int originY, int destinationX, int destinationY, int transportId);

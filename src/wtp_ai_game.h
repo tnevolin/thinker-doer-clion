@@ -15,8 +15,6 @@
 #include "wtp_game.h"
 
 constexpr int MAX_SAFE_LOCATION_SEARCH_RANGE = 6;
-constexpr int STACK_MAX_BASE_RANGE = 20;
-constexpr int STACK_MAX_COUNT = 20;
 
 // estimated average land colony travel time
 constexpr double AVERAGE_LAND_COLONY_TRAVEL_TIME = 10.0;
@@ -729,6 +727,42 @@ public:
 	
 };
 
+/*
+Attack target: an enemy location to destroy the defenders at and, if it is a base, to capture.
+It joins an enemy stack and an enemy base: a field stack has no base, an empty base has no stack.
+The destroy and the capture values are counted once per target and shared by the vehicles that take part.
+The stack is looked up by the tile, so the target stays valid when the defenders are killed during the move:
+a base left without defenders becomes a capture only target.
+*/
+struct AttackTarget
+{
+	MAP const *tile;
+	// -1 for a field stack
+	int baseId;
+	// range from the nearest base of ours
+	int baseRange;
+
+	AttackTarget(MAP const *_tile, int _baseId, int _baseRange)
+	: tile(_tile), baseId(_baseId), baseRange(_baseRange)
+	{}
+
+	// the defenders: nullptr if there are none
+	EnemyStackInfo *getStack() const;
+	bool isBase() const { return baseId >= 0; }
+	// enemy vehicles plus the base: the unit of the target budget
+	int getUnits() const;
+	// available after the enemy stacks are evaluated
+	double getDestroyGain() const;
+	double getCaptureGain() const;
+	double getGain() const;
+	// the unit can attack the defenders; false if there are none
+	bool isUnitCanMeleeAttack(int unitId, MAP *position = nullptr) const;
+	bool isUnitCanArtilleryAttack(int unitId, MAP *position = nullptr) const;
+	// the unit can capture the base once there are no defenders
+	bool isUnitCanCapture(int unitId) const;
+
+};
+
 struct TERRAFORMING_OPTION
 {
 	// recognizable name
@@ -777,28 +811,6 @@ struct PodRequest
 	MAP const *tile;
 	double gain;
 	mutable bool assigned = false;
-};
-
-enum CombatRequestType
-{
-	CRT_REPAIR_MONOLITH,	// repair and monolith promotion can collocate
-	CRT_POP_POD,
-	CRT_DEFEND_BASE,		// defend base and police can collocate
-	CRT_DEFEND_BUNKER,
-	CRT_CAPTURE_BASE,
-	CRT_ATTACK_STACK,
-};
-struct CombatRequest
-{
-	CombatRequestType type;
-	MAP const *tile = nullptr;
-	int vehicleId = -1;
-	double gain = 0.0;
-
-	CombatRequest(CombatRequestType _type, MAP const *_tile, int _vehicleId, double _gain);
-	CombatRequest(CombatRequestType _type, MAP const *_tile, int _vehicleId);
-	CombatRequest(CombatRequestType _type, MAP const* _tile);
-
 };
 
 struct Production
@@ -964,14 +976,9 @@ struct Data
 		return enemyStacks.at(tile);
 	}
 	
-	// unprotected enemy bases
-	std::vector<int> emptyEnemyBaseIds;
-	robin_hood::unordered_flat_set<MAP const*> emptyEnemyBaseTiles;
-	bool isEmptyEnemyBaseAt(MAP const* tile) const
-	{
-		return emptyEnemyBaseTiles.find(tile) != emptyEnemyBaseTiles.end();
-	}
-	
+	// attack targets: enemy stacks and empty enemy bases limited by the budget, ordered by range from our bases
+	std::vector<AttackTarget> attackTargets;
+
 	// best units
 	robin_hood::unordered_flat_map<int, double> unitWeightedEffects;
 	std::vector<double> globalAverageUnitEffects = std::vector<double>(2 * MaxProtoFactionNum);
@@ -1014,6 +1021,8 @@ struct Data
 	robin_hood::unordered_flat_map<int, int> seaTransportRequestCounts;
 	TransportControl transportControl;
 	robin_hood::unordered_flat_map<int, TaskHeap> tasks;
+	// pad_0 of the vehicles that were given a task this turn, including the ones that completed it
+	robin_hood::unordered_flat_set<int> taskedVehiclePad0s;
 	Production production;
 	int netIncome;
 	int grossIncome;
@@ -1162,6 +1171,8 @@ bool isVehicleCanArtilleryAttack(int vehicleId, MAP const *position);
 double getBaseExtraWorkerGain(int baseId);
 MapDoubleValue getMeleeAttackPosition(int unitId, MAP const *origin, MAP const *target);
 MapDoubleValue getMeleeAttackPosition(int vehicleId, MAP const *target);
+MapDoubleValue getVehicleMeleeAttackPosition(int vehicleId, MAP const *target);
+MapDoubleValue getVehicleArtilleryAttackPosition(int vehicleId, MAP const *target);
 MapDoubleValue getArtilleryAttackPosition(int unitId, MAP const *origin, MAP const *target);
 MapDoubleValue getArtilleryAttackPosition(int vehicleId, MAP const *target);
 double getWinningProbability(double combatEffect);
