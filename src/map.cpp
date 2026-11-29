@@ -1154,7 +1154,7 @@ int __cdecl mod_mine_yield(int faction_id, int base_id, int x, int y, int flag) 
                 
                 // [WTP]
 				// facility bonus
-                if (base_id >=0 && has_facility(FAC_GENEJACK_FACTORY, base_id) && sq->is_rocky())
+                if (base_id >=0 && has_facility(FAC_GENEJACK_FACTORY, base_id))
 				{
 					if (sq->is_rocky())
 					{

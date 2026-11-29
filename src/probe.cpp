@@ -419,7 +419,17 @@ int __cdecl probe(int veh_id, int tgt_base_id, int tgt_veh_id, int toggle) {
                     parse_says(0, MFactions[veh_fc_id].adj_name_faction, -1, -1);
                     NetMsg_pop(NetMsg, "HUNTERSEEKER2", -5000, 0, "huntsk_sm.pcx");
                 }
+                // [WTP]
+                // HSA may exhaust probe movement points instead of killing it
+                /*
                 kill(veh_id);
+                */
+                if (conf.hsa_does_not_kill_probe) {
+                    mod_veh_skip(veh_id);
+                } else {
+                    kill(veh_id);
+                }
+                //
             }
             return 1;
         }
@@ -761,7 +771,17 @@ MOV_START:
             if (tgt_veh->home_base_id >= 0 && has_fac_built(FAC_PUNISHMENT_SPHERE, tgt_veh->home_base_id)) {
                 veh_mc_dist /= 2;
             }
+            // [WTP]
+            // alternative subversion cost, it accounts for HQ distance, polymorphic encryption and unit plan
+            /*
             veh_mc_cost = Units[Vehs[tgt_veh_id].unit_id].cost * ((tgt->energy_credits + 800) / (veh_mc_dist + 2));
+            */
+            if (conf.alternative_subversion_and_mind_control) {
+                veh_mc_cost = getBasicAlternativeSubversionCost(tgt_veh_id);
+            } else {
+                veh_mc_cost = Units[Vehs[tgt_veh_id].unit_id].cost * ((tgt->energy_credits + 800) / (veh_mc_dist + 2));
+            }
+            //
             if (!plr_human && is_human(tgt_fc_id) && tgt->diff_level > 3) {
                 veh_mc_cost = 3 * veh_mc_cost / tgt->diff_level; // original AI discount
             }
@@ -799,12 +819,25 @@ MOV_START:
                 }
                 return 0;
             }
+            // [WTP]
+            // alternative subversion cost already includes these effects
+            /*
             if (has_abil(Vehs[tgt_veh_id].unit_id, ABL_POLY_ENCRYPTION)) {
                 veh_mc_cost *= 2;
             }
             if (Vehs[tgt_veh_id].plan() != PLAN_COLONY && Vehs[tgt_veh_id].plan() != PLAN_TERRAFORM) {
                 veh_mc_cost /= 2;
             }
+            */
+            if (!conf.alternative_subversion_and_mind_control) {
+                if (has_abil(Vehs[tgt_veh_id].unit_id, ABL_POLY_ENCRYPTION)) {
+                    veh_mc_cost *= 2;
+                }
+                if (Vehs[tgt_veh_id].plan() != PLAN_COLONY && Vehs[tgt_veh_id].plan() != PLAN_TERRAFORM) {
+                    veh_mc_cost /= 2;
+                }
+            }
+            //
             parse_says(0, Vehs[tgt_veh_id].name(), -1, -1);
             if (!is_human(veh_fc_id) || (Vehs[veh_id].state & VSTATE_ON_ALERT)) {
                 UNIT* utgt = &Units[Vehs[tgt_veh_id].unit_id];

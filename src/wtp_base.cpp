@@ -1331,7 +1331,7 @@ bool wtp_base_pop_boom(int base_id)
 		return true;
 	
 	// required Golden Age if configured
-	if (conf.pop_boom_requires_golden_age || !b->golden_age())
+	if (conf.pop_boom_requires_golden_age && !b->golden_age())
 		return false;
 	
 	// required GROWTH rating

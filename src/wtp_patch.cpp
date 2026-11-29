@@ -1932,97 +1932,10 @@ void patch_subversion_allow_stacked_units()
 
 void patch_alternative_subversion_and_mind_control()
 {
-	// alternative subversion cost
-
-	int alternative_subversion_cost_bytes_length = 0x36;
-
-	/*
-	0:  8b 80 00 cc 96 00       mov    eax,DWORD PTR [eax+0x96cc00]
-	6:  05 20 03 00 00          add    eax,0x320
-	b:  99                      cdq
-	c:  f7 fe                   idiv   esi
-	e:  33 d2                   xor    edx,edx
-	10: 8b f0                   mov    esi,eax
-	12: 8d 04 49                lea    eax,[ecx+ecx*2]
-	15: 8d 0c 81                lea    ecx,[ecx+eax*4]
-	18: a1 e8 64 9a 00          mov    eax,ds:0x9a64e8
-	1d: 25 ff 00 00 00          and    eax,0xff
-	22: 8a 14 8d 91 b8 9a 00    mov    dl,BYTE PTR [ecx*4+0x9ab891]
-	29: 8b cb                   mov    ecx,ebx
-	2b: 0f af f2                imul   esi,edx
-	2e: ba 01 00 00 00          mov    edx,0x1
-	33: 89 75 f0                mov    DWORD PTR [ebp-0x10],esi
-	*/
-	byte alternative_subversion_cost_bytes_old[] = { 0x8B, 0x80, 0x00, 0xCC, 0x96, 0x00, 0x05, 0x20, 0x03, 0x00, 0x00, 0x99, 0xF7, 0xFE, 0x33, 0xD2, 0x8B, 0xF0, 0x8D, 0x04, 0x49, 0x8D, 0x0C, 0x81, 0xA1, 0xE8, 0x64, 0x9A, 0x00, 0x25, 0xFF, 0x00, 0x00, 0x00, 0x8A, 0x14, 0x8D, 0x91, 0xB8, 0x9A, 0x00, 0x8B, 0xCB, 0x0F, 0xAF, 0xF2, 0xBA, 0x01, 0x00, 0x00, 0x00, 0x89, 0x75, 0xF0 };
-
-	/*
-	0:  ff 75 10                push   DWORD PTR [ebp+0x10]
-	3:  e8 01 00 00 00          call   9 <_main+0x9>
-	8:  83 c4 04                add    esp,0x4
-	b:  89 c6                   mov    esi,eax
-	d:  89 75 f0                mov    DWORD PTR [ebp-0x10],esi
-	...
-	25: a1 e8 64 9a 00          mov    eax,ds:0x9a64e8
-	2a: 25 ff 00 00 00          and    eax,0xff
-	2f: 89 d9                   mov    ecx,ebx
-	31: ba 01 00 00 00          mov    edx,0x1
-	*/
-	byte alternative_subversion_cost_bytes_new[] = { 0xFF, 0x75, 0x10, 0xE8, 0x01, 0x00, 0x00, 0x00, 0x83, 0xC4, 0x04, 0x89, 0xC6, 0x89, 0x75, 0xF0, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0xA1, 0xE8, 0x64, 0x9A, 0x00, 0x25, 0xFF, 0x00, 0x00, 0x00, 0x89, 0xD9, 0xBA, 0x01, 0x00, 0x00, 0x00 };
-
-	write_bytes
-	(
-		0x005A153A,
-		alternative_subversion_cost_bytes_old,
-		alternative_subversion_cost_bytes_new,
-		alternative_subversion_cost_bytes_length
-	);
-
-    write_call(0x005A153A + 0x3, static_cast<int>(reinterpret_cast<uintptr_t>(getBasicAlternativeSubversionCost)));
-
-	// disable vanilla PE effect computation - it is already accounted for
-
-	int disable_pe_computation_bytes_length = 0x2;
-
-	/*
-	0:  85 c0                   test   eax,eax
-	*/
-	byte disable_pe_computation_bytes_old[] = { 0x85, 0xC0 };
-
-	/*
-	0:  31 c0                   xor    eax,eax
-	*/
-	byte disable_pe_computation_bytes_new[] = { 0x31, 0xC0 };
-
-	write_bytes
-	(
-		0x005A17CE,
-		disable_pe_computation_bytes_old,
-		disable_pe_computation_bytes_new,
-		disable_pe_computation_bytes_length
-	);
-
-	// disable vanilla unit plan effect computation - it is already accounted for
-
-	int disable_unit_type_computation_bytes_length = 0x2;
-
-	/*
-	0:  3c 08                   cmp    al,0x8
-	*/
-	byte disable_unit_type_computation_bytes_old[] = { 0x3C, 0x08 };
-
-	/*
-	0:  31 c0                   xor    eax,eax
-	*/
-	byte disable_unit_type_computation_bytes_new[] = { 0x31, 0xC0 };
-
-	write_bytes
-	(
-		0x005A17ED,
-		disable_unit_type_computation_bytes_old,
-		disable_unit_type_computation_bytes_new,
-		disable_unit_type_computation_bytes_length
-	);
-
+	// [WTP] alternative subversion cost, including its PE and unit plan effects, is
+	// handled directly in probe.cpp (PRB_MIND_CONTROL_UNIT case), gated by
+	// conf.alternative_subversion_and_mind_control, since probe() is fully decompiled.
+	
 	// ignore units contribution in mind control cost
 
 	int alternative_subversion_and_mind_control_ignore_units_bytes_length = 0x2;

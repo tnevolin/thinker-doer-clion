@@ -97,7 +97,7 @@ __cdecl void wtp_mod_battle_compute(int attackerVehicleId, int defenderVehicleId
 		attackerBonus += conf.reactor_combat_bonus * (attackerUnit.reactor_id - 1);
 	}
 
-	if (!psiCombat && conf.reactor_combat_bonus > 0 && defenderUnit.offense_value() > 0)
+	if (!psiCombat && conf.reactor_combat_bonus > 0 && defenderUnit.defense_value() > 0)
 	{
 		defenderBonus += conf.reactor_combat_bonus * (defenderUnit.reactor_id - 1);
 	}

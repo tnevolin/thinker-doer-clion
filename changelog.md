@@ -1,3 +1,13 @@
+# Version 435
+
+* [Bug] Population boom never triggered. Fixed.
+* [Bug] Subversion cost formula did not run due to the recent merge. Fixed.
+* [Bug] HSA was killing probes even when configuration was set not to. Fixed.
+* [Bug] Genejack Factory did not give bonus to flat/rolling mines. Fixed.
+* [Bug] Reactor combat bonus was not applied to armor of units without conventional weapon. Fixed.
+
+* Synchronized some Datalinks articles to match WTP features.
+
 # Version 434
 
 * Synchronized some Datalinks articles to match WTP features.
