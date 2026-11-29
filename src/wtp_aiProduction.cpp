@@ -775,6 +775,20 @@ void applyBaseProductions()
 
 			choice = productionDemand.item;
 
+			// the best items the base considered, to see how the evaluated items compare
+			if constexpr (DEBUG)
+			{
+				std::vector<robin_hood::pair<int, double>> rankedItemPriorities(productionDemand.itemPriorities.begin(), productionDemand.itemPriorities.end());
+				std::sort(rankedItemPriorities.begin(), rankedItemPriorities.end(), [](const robin_hood::pair<int, double>& a, const robin_hood::pair<int, double>& b) { return a.second > b.second; });
+				int rank = 0;
+				for (const robin_hood::pair<int, double>& itemPriority : rankedItemPriorities)
+				{
+					if (++rank > 10)
+						break;
+					debug("\t\t%2d. %7.3f %-24s\n", rank, itemPriority.second, prod_name(itemPriority.first));
+				}
+			}
+
 			debug("=> %-25s (WTP) priority=%5.2f\n", prod_name(choice), productionDemand.priority);
 
 		}
@@ -3228,9 +3242,34 @@ void evaluateTerritoryProtectionUnits()
 	MAP *baseTile = getBaseMapTile(baseId);
 	
 	debug("evaluateTerritoryProtectionUnits\n");
-	
+
+	// targets: untargeted enemy stacks that still need attackers
+
+	if constexpr (DEBUG)
+	{
+		int hostileCount = 0;
+		int sufficientCount = 0;
+		for (EnemyStackInfo *enemyStackInfo : aiData.production.untargetedEnemyStackInfos)
+		{
+			if (!enemyStackInfo->hostile)
+				continue;
+			hostileCount++;
+			if (enemyStackInfo->isSufficient(false))
+				sufficientCount++;
+		}
+		debug
+		(
+			"\tuntargeted enemy stacks=%d hostile=%d sufficient=%d (only hostile sufficient stacks are evaluated)\n"
+			, (int)aiData.production.untargetedEnemyStackInfos.size()
+			, hostileCount
+			, sufficientCount
+		);
+	}
+
 	// scan combat units for protection
-	
+
+	std::string skippedUnitNames;
+
 	for (int unitId : aiData.combatUnitIds)
 	{
 		UNIT *unit = getUnit(unitId);
@@ -3248,30 +3287,37 @@ void evaluateTerritoryProtectionUnits()
 //			continue;
 //		
 		// exclude those base cannot produce
-		
+
 		if (!isBaseCanBuildUnit(baseId, unitId))
 			continue;
-		
+
 		// unit priority
-		
+
 		double unitPriorityCoefficient = getUnitPriorityCoefficient(baseId, unitId);
-		
+
 		if (unitPriorityCoefficient <= 0.0)
+		{
+			skippedUnitNames += std::string(" ") + unit->name + "(support)";
 			continue;
-		
+		}
+
 		// seek for best unsatisfied target stack gain
-		
+
 		double bestGain = 0.0;
-		
+		int stackCount = 0;
+		int evaluatedStackCount = 0;
+
 		for (EnemyStackInfo *enemyStackInfo : aiData.production.untargetedEnemyStackInfos)
 		{
+			stackCount++;
+
 			// enemy
-			
+
 			if (!enemyStackInfo->hostile)
 				continue;
-			
+
 			// not sufficiently targeted
-			
+
 			if (!enemyStackInfo->isSufficient(false))
 				continue;
 			
@@ -3298,9 +3344,11 @@ void evaluateTerritoryProtectionUnits()
 			
 			if (position.tile == nullptr)
 				continue;
-			
+
+			evaluatedStackCount++;
+
 			// travel time
-			
+
 			double travelTime = position.value;
 //			double travelTimeCoefficient = getExponentialCoefficient(conf.ai_combat_travel_time_scale, travelTime);
 			
@@ -3375,19 +3423,28 @@ void evaluateTerritoryProtectionUnits()
 		(
 			"\t%-32s"
 			" priority=%5.2f   |"
+			" cost=%3d"
 			" unitPriorityCoefficient=%5.2f"
+			" stacks=%d evaluatedStacks=%d"
 			" bestGain=%5.2f"
 			" rawPriority=%5.2f"
 			"\n"
 			, Units[unitId].name
 			, priority
+			, getBaseItemCost(baseId, unitId)
 			, unitPriorityCoefficient
+			, stackCount, evaluatedStackCount
 			, bestGain
 			, rawPriority
 		);
-		
+
 	}
-	
+
+	if (!skippedUnitNames.empty())
+	{
+		debug("\tskipped, no support room:%s\n", skippedUnitNames.c_str());
+	}
+
 	Profiling::stop("evaluateTerritoryProtectionUnits");
 	
 }
@@ -3401,36 +3458,59 @@ void evaluateEnemyBaseAssaultUnits()
 	MAP *baseTile = getBaseMapTile(baseId);
 	
 	debug("evaluateEnemyBaseAssaultUnits\n");
-	
+
+	// targets: enemy bases with an enemy stack on them
+
+	if constexpr (DEBUG)
+	{
+		int enemyBaseCount = 0;
+		for (int enemyBaseId = 0; enemyBaseId < *BaseCount; enemyBaseId++)
+		{
+			if (!isFriendly(aiFactionId, getBase(enemyBaseId)->faction_id) && aiData.isEnemyStackAt(getBaseMapTile(enemyBaseId)))
+				enemyBaseCount++;
+		}
+		debug("\tenemy bases with enemy stack=%d maxConOffenseValue=%d maxConDefenseValue=%d\n", enemyBaseCount, aiFactionInfo->maxConOffenseValue, aiFactionInfo->maxConDefenseValue);
+	}
+
 	// scan combat units
-	
+
+	std::string notBestUnitNames;
+	std::string noSupportUnitNames;
+
 	for (int unitId : aiData.combatUnitIds)
 	{
 		UNIT *unit = getUnit(unitId);
 		int offenseValue = unit->offense_value();
 		int defenseValue = unit->defense_value();
-		
-		// best weapon and armor or psi
-		
-		if (!((offenseValue < 0 || offenseValue >= aiFactionInfo->maxConOffenseValue) && (defenseValue < 0 || defenseValue >= std::min(aiFactionInfo->maxConOffenseValue, aiFactionInfo->maxConDefenseValue))))
-			continue;
-		
+
 		// exclude those base cannot produce
-		
+
 		if (!isBaseCanBuildUnit(baseId, unitId))
 			continue;
-		
+
+		// best weapon and armor or psi
+
+		if (!((offenseValue < 0 || offenseValue >= aiFactionInfo->maxConOffenseValue) && (defenseValue < 0 || defenseValue >= std::min(aiFactionInfo->maxConOffenseValue, aiFactionInfo->maxConDefenseValue))))
+		{
+			notBestUnitNames += std::string(" ") + unit->name + "(" + std::to_string(offenseValue) + "/" + std::to_string(defenseValue) + ")";
+			continue;
+		}
+
 		// unit priority
-		
+
 		double unitPriorityCoefficient = getUnitPriorityCoefficient(baseId, unitId);
-		
+
 		if (unitPriorityCoefficient <= 0.0)
 		{
-			Profiling::stop("evaluateEnemyBaseAssaultUnits");
-			return;
+			noSupportUnitNames += std::string(" ") + unit->name;
+			continue;
 		}
-		
-		debug("\t%-32s\n", unit->name);
+
+		debug("\t%-32s cost=%3d unitPriorityCoefficient=%5.2f\n", unit->name, getBaseItemCost(baseId, unitId), unitPriorityCoefficient);
+
+		int targetCount = 0;
+		int noTravelCount = 0;
+		int noContributionCount = 0;
 
 		// iterate potential enemy bases
 		
@@ -3452,19 +3532,27 @@ void evaluateEnemyBaseAssaultUnits()
 			if (isFriendly(aiFactionId, enemyBase->faction_id))
 				continue;
 			
+			targetCount++;
+
 			// travel time
-			
+
 			double travelTime = getUnitApproachTime(aiFactionId, unitId, baseTile, enemyBaseTile);
-			
+
 			if (travelTime == INF)
+			{
+				noTravelCount++;
 				continue;
-			
+			}
+
 			// proportional base capture value
-			
+
 			double unitContribution = enemyBaseInfo.combatData.getAssailantUnitContribution(aiFactionId, unitId);
-			
+
 			if (unitContribution <= 0.0)
+			{
+				noContributionCount++;
 				continue;
+			}
 			
 			double unitEnemyBaseCaptureGain  = enemyBaseInfo.captureGain * unitContribution;
 			double incomeGain = getGainDelay(unitEnemyBaseCaptureGain, travelTime);
@@ -3486,7 +3574,32 @@ void evaluateEnemyBaseAssaultUnits()
 			;
 			
 			bestGain = std::max(bestGain, gain);
-			
+
+			debug
+			(
+				"\t\t-> %-25s"
+				" travelTime=%7.2f"
+				" unitContribution=%5.2f"
+				" baseCaptureGain=%7.2f"
+				" incomeGain=%7.2f"
+				" closestPlayerBaseRange=%2d"
+				" rangeCoefficient=%5.2f"
+				" captureGain=%7.2f"
+				" upkeepGain=%5.2f"
+				" gain=%7.2f"
+				"\n"
+				, enemyBase->name
+				, travelTime
+				, unitContribution
+				, enemyBaseInfo.captureGain
+				, incomeGain
+				, enemyBaseInfo.closestPlayerBaseRange
+				, rangeCoefficient
+				, captureGain
+				, upkeepGain
+				, gain
+			);
+
 //			debug
 //			(
 //				"\t\t%-25s"
@@ -3535,26 +3648,36 @@ void evaluateEnemyBaseAssaultUnits()
 		// add production
 		
 		productionDemand.addItemPriority(unitId, priority);
-		
-//		debug
-//		(
-//			"\t%-32s"
-//			" priority=%5.2f   |"
-//			" unitPriorityCoefficient=%5.2f"
-//			" landArtillerySaturationCoefficient=%5.2f"
-//			" bestGain=%5.2f"
-//			" rawPriority=%5.2f"
-//			"\n"
-//			, Units[unitId].name
-//			, priority
-//			, unitPriorityCoefficient
-//			, landArtillerySaturationCoefficient
-//			, bestGain
-//			, rawPriority
-//		);
-		
+
+		debug
+		(
+			"\t%-32s"
+			" priority=%5.2f   |"
+			" unitPriorityCoefficient=%5.2f"
+			" targets=%d noTravel=%d noContribution=%d"
+			" bestGain=%5.2f"
+			" rawPriority=%5.2f"
+			"\n"
+			, Units[unitId].name
+			, priority
+			, unitPriorityCoefficient
+			, targetCount, noTravelCount, noContributionCount
+			, bestGain
+			, rawPriority
+		);
+
 	}
-	
+
+	if (!notBestUnitNames.empty())
+	{
+		debug("\tnot best weapon/armor (offense/defense), not evaluated:%s\n", notBestUnitNames.c_str());
+	}
+
+	if (!noSupportUnitNames.empty())
+	{
+		debug("\tskipped, no support room:%s\n", noSupportUnitNames.c_str());
+	}
+
 	Profiling::stop("evaluateEnemyBaseAssaultUnits");
 	
 }

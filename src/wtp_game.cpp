@@ -5666,6 +5666,7 @@ UNIT *getUnit(int unitId)
 
 VEH *getVehicle(int vehicleId)
 {
+	if (!(vehicleId >= 0 && vehicleId < *VehCount)) { void *tempFrames[24]; USHORT tempCount = RtlCaptureStackBackTrace(0, 24, tempFrames, nullptr); char const *tempBase = reinterpret_cast<char const *>(GetModuleHandleA("thinker.dll")); extern void autoplay_log(const char*, ...); autoplay_log("TEMP getVehicle id=%d count=%d", vehicleId, *VehCount); for (int i = 0; i < tempCount; i++) autoplay_log("TEMP frame %08X", (unsigned)(reinterpret_cast<char const *>(tempFrames[i]) - tempBase + 0x704c0000)); }
 	assert(vehicleId >= 0 && vehicleId < *VehCount);
 	return &(Vehs[vehicleId]);
 }
@@ -8429,6 +8430,10 @@ Checks if there is a friendly base in range with given facility.
 */
 bool isFriendlyBaseInRangeHasFacility(int factionId, int x, int y, int range, FacilityId facilityId)
 {
+	// a combat simulation vehicle without a tile is not near any base
+	if (!isOnMap(x, y))
+		return false;
+
 	for (int baseId = 0; baseId < *BaseCount; baseId++)
 	{
 		BASE &base = Bases[baseId];
