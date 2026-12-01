@@ -177,6 +177,13 @@ void __cdecl tech_effects(int faction_id) {
             }
         }
     }
+
+    // [WTP]
+    // Merchant Exchange increases commerce
+    if (has_project(FAC_MERCHANT_EXCHANGE, faction_id)) {
+        f->tech_commerce_bonus += conf.merchant_exchange_commerce_bonus;
+    }
+    //
 }
 
 void __cdecl tech_research(int faction_id, int value) {

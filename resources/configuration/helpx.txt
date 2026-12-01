@@ -199,7 +199,6 @@ Terraform
 #HELPFAC1
 Administrative center of your colony.
 $LINK<+1 ENERGY=43>. No $LINK<inefficiency=25>.
-Units defending here will receive a $LINK<+1 MORALE=11> modifier.
 ^
 Enemy $LINK<probe teams=30006> may not attempt mind control here.
 
@@ -207,8 +206,6 @@ Enemy $LINK<probe teams=30006> may not attempt mind control here.
 #HELPFAC2
 Base receives +2 on $LINK<GROWTH=130006> scale and +2 on
 $LINK<EFFICIENCY=130001> scale when determining the $LINK<inefficiency=25>.
-^
-Reduces base's vulnerability to enemy mind control.
 
 #; Recycling Tanks
 #HELPFAC3
@@ -225,6 +222,8 @@ Increases $LINK<NUTRIENT=10057>, $LINK<MINERALS=10058>, and $LINK<ENERGY=10059> 
 #; Perimeter Defense
 #HELPFAC4
 Unit defending at base receives 100% defense bonus against [conventional land] attack.
+^Your units within two squares of the base and outside of bases receive {25%} defense
+bonus against such attack.
 ^$LINK<Psi Attack=10054> ignores this and other defensive facilities.
 ^
 ^Prevents population loss if the last defender is destroyed.
@@ -235,6 +234,8 @@ Secondary defensive structure.
 ^Units at base receive 50% defense bonus against all conventional attacks.
 ^Cumulative with primary defensive facilities.
 ^This effectively raises unit defense bonus to 150% when combined with $LINK<Perimeter Defense=100004>, $LINK<Naval Yard=100028> or $LINK<Aerospace Complex=100029>.
+^Your units within two squares of the base and outside of bases receive additional {25%}
+defense bonus against conventional attacks.
 ^$LINK<Psi Attacks=10054> ignores this and other defensive facilities.
 ^
 ^Can only be constructed in a base which already has a $LINK<Perimeter Defense=100004>.
@@ -277,12 +278,14 @@ Reduces number of $LINK<Drones=10052>/Superdrones in base by {three}.
 Increases bases $LINK<psych=10054> output by 25% and $LINK<economy=10060> output by 25%.
 ^Increases $LINK<nutrient=10057> output in $LINK<forest=90004> squares by 1.
 ^Halves the $LINK<ecological damage=10042> caused by terraforming ($LINK<farms=90000>, $LINK<mines=90002>, $LINK<roads=90005>, etc.)
+^Each one built raises the clean mineral limit of all your bases by one.
 
 #; Hybrid Forest
 #HELPFAC14
 Increases bases $LINK<psych=10054> output by 25% and $LINK<economy=10060> output by 25%.
-^Increases $LINK<nutrient=10057> and $LINK<energy=10059> output in $LINK<forest=90004> squares by 1.
+^Increases $LINK<nutrient=10057> output in $LINK<forest=90004> squares by 1.
 ^Halves the $LINK<ecological damage=10042> caused by terraforming ($LINK<farms=90000>, $LINK<mines=90002>, $LINK<roads=90005>, etc.)
+^Each one built raises the clean mineral limit of all your bases by one.
 
 #; Fusion Lab
 #HELPFAC15
@@ -315,6 +318,7 @@ Increases base $LINK<mineral=10058> output by 50%.
 #; Quantum Converter
 #HELPFAC21
 Increases base $LINK<mineral=10058> output by 50%.
+^Reduces effect of industry on Planet's ecology.
 
 #; Genejack Factory
 #HELPFAC22
@@ -329,8 +333,7 @@ to enemy mind control.
 #; Punishment Sphere
 #HELPFAC23
 Eliminates both $LINK<DRONES=10052> and $LINK<TALENTS=10053> at this base,
-and decreases vulnerability to enemy mind control, but reduces
-$LINK<LABS=10061> output by 1/2.
+but reduces $LINK<LABS=10061> output by 1/2.
 
 #; Hab Complex
 #HELPFAC24
@@ -344,6 +347,8 @@ have $LINK<Hab Complex=100024>.
 #; Pressure Dome
 #HELPFAC26
 Allows base to survive submersion.
+^{+1} $LINK<mineral=10058> in base square.
+^Provides the same bonus as $LINK<Recycling Tanks=100003>.
 
 #; Command Center
 #HELPFAC27
@@ -353,6 +358,8 @@ Repairs damaged ground units quickly.
 #; Naval Yard
 #HELPFAC28
 Unit defending at base receives 100% defense bonus against [conventional sea] attack.
+^Your units within two squares of the base and outside of bases receive {25%} defense
+bonus against such attack.
 ^$LINK<Psi Attack=10054> ignores this and other defensive facilities.
 ^
 ^Repairs damaged naval units quickly.
@@ -361,6 +368,8 @@ Unit defending at base receives 100% defense bonus against [conventional sea] at
 #; Aerospace Complex
 #HELPFAC29
 Unit defending at base receives 100% defense bonus against [conventional air] attack.
+^Your units within two squares of the base and outside of bases receive {25%} defense
+bonus against such attack.
 ^$LINK<Psi Attack=10054> ignores this and other defensive facilities.
 ^
 ^Repairs damaged air units quickly.
@@ -377,12 +386,14 @@ Any alien lifeforms you breed at this base gain one $LINK<lifecycle=10027> bonus
 Increases base $LINK<psych=10055> output by 25% and $LINK<economy=10060> output by 25%.
 ^Any alien lifeforms you breed at this base gain a $LINK<+1 lifecycle=10027> bonus.
 ^Reduces effect of industry on Planet's ecology.
+^Each one built raises the clean mineral limit of all your bases by one.
 
 #; Temple of Planet
 #HELPFAC32
 Increases base $LINK<psych=10055> output by 25% and $LINK<economy=10060> output by 25%.
 ^Any alien lifeforms you breed at this base gain a $LINK<+1 lifecycle=10027> bonus.
 ^Reduces effect of industry on Planet's ecology.
+^Each one built raises the clean mineral limit of all your bases by one.
 
 #; Psi Gate
 #HELPFAC33
@@ -445,7 +456,7 @@ not yet discovered the appropriate technologies.
 
 #; The Merchant Exchange
 #HELPPROJ3
-$LINK<+1 energy=10059> in every square at this base.
+{+1} $LINK<commerce=10045> rating for your faction.
 
 #; The Empath Guild
 #HELPPROJ4
@@ -462,12 +473,13 @@ Counts as a $LINK<Perimeter Defense=100004> at every base.
 In addition to their normal effect, $LINK<Network Nodes=100008> count as
 $LINK<Hologram Theatres=100011> at each of your bases: reduce number of
 $LINK<Drones=10052> by
-two and increase $LINK<PSYCH=10054> output of base by 50%.
+three and increase $LINK<PSYCH=10054> output of base by 50%.
 
 #; The Planetary Transit System
 #HELPPROJ7
-New base begins at population level 2 less than the faction average base size rounded down.
-^One less $LINK<drone=10052> at all bases of population level 3 and under.
+New base begins at population level 2 less than the faction average base size rounded down,
+but no less than 1 and no more than 3.
+^Two less $LINK<drones=10052> at all bases of population level 3 and under.
 
 #; The Xenoempathy Dome
 #HELPPROJ8
@@ -493,7 +505,7 @@ other $LINK<factions=150001>.
 
 #; The Supercollider
 #HELPPROJ12
-$LINK<Research output=10061> at this base is doubled.
+$LINK<Research output=10061> at all your bases is increased by 10%.
 
 #; The Ascetic Virtues
 #HELPPROJ13
@@ -529,7 +541,7 @@ Counts as a $LINK<Bioenhancement Center=100030> at every base.
 
 #; The Theory of Everything
 #HELPPROJ18
-$LINK<LABS=10061> output doubled at this base.
+$LINK<LABS=10061> output at all your bases is increased by 20%.
 
 #; The Dream Twister
 #HELPPROJ19
@@ -537,8 +549,9 @@ $LINK<LABS=10061> output doubled at this base.
 
 #; Universal Translator
 #HELPPROJ20
-Two free $LINK<tech advances=140062> on completion. Any number of
-$LINK<Alien Artifacts=30007> can be cashed at this base.
+Two free $LINK<tech advances=140062> on completion.
+$LINK<LABS=10061> output at all your bases is increased by 30%.
+Any number of $LINK<Alien Artifacts=30007> can be cashed at this base.
 
 #; The Network Backbone
 #HELPPROJ21
@@ -550,7 +563,7 @@ Society=120017>.
 
 #; The Nano Factory
 #HELPPROJ22
-Units can be repaired quickly and completely
+Units are repaired faster (+10% per turn) and completely
 even when not in base squares. The cost to upgrade
 units is reduced by 50%.
 
@@ -785,7 +798,7 @@ Perhaps the most pleasant to contemplate living in, this far future
 society takes its name from an ancient Greek word for fulfillment
 and happiness. Eudaimonic society encourages each citizen to achieve
 happiness through striving to fulfill completely his or her potential.
-Population, Economy, and Industry all experience healthy growth.
+Population and Economy experience healthy growth, and talent flourishes.
 Violence fades as society grows more tolerant and just, and even when
 this society's hand is forced it often shoots to subdue rather than
 to destroy.
@@ -848,6 +861,9 @@ will begin to lose $LINK<energy=10059> to inefficiency.
 ^+1 = Support 5 units free per base
 ^+2 = Support 6 units free per base!
 ^+3 = Support 8 units OR up to base size for free!!
+^
+^When base $LINK<Minerals=42> are not sufficient, unit support is paid from
+$LINK<Energy Reserves=10062>: {6} energy credits per mineral.
 
 #;SUPPORT
 #HELPEFFECT2MONETARY
@@ -898,6 +914,9 @@ cause increasing tension when your military units are away from home.
 ^+1, Can use up to 2 military units as police.
 ^+2, Can use up to 3 military units as police.                   !
 ^+3, Can use up to 3 military units as police. +1 police effect. !!
+^
+^Each police unit suppresses two $LINK<drones=10052>, or three at +3 POLICE.
+^Each level above +3 adds +1 $LINK<INDUSTRY=130009>, each level below -5 adds -1 INDUSTRY.
 
 #;GROWTH
 #HELPEFFECT6
@@ -1047,7 +1066,7 @@ no
 
 #;ROAD
 #HELPTERRALAND5
-{Roads} speed up land unit movement. Land units move two times faster than normal.
+{Roads} speed up land unit movement. Land units move three times faster than normal.
 ^
 ^Roads also increase $LINK<mine=90002> production in $LINK<rocky squares=10017>.
 
@@ -1056,7 +1075,7 @@ no
 
 #;TUBE
 #HELPTERRALAND6
-{Mag Tubes} greatly speed up land unit movement. Land units move three times faster than normal.
+{Mag Tubes} greatly speed up land unit movement. Land units move six times faster than normal.
 
 #HELPTERRASEA6
 no
@@ -1271,8 +1290,8 @@ any player without diplomatic penalty.
 $LINK<fungus=10030>.
 ^
 Mind Worms and other alien creatures can engage in $LINK<Psi Combat=10031>,
-in which weapon and armor strengths are ignored, and the attacker
-is given a 3 to 2 advantage on land. $LINK<Morale=10027> level is quite important
+in which weapon and armor strengths matter little (each point adds only 5%),
+and the attacker is given a 6 to 5 advantage. $LINK<Morale=10027> level is quite important
 in defending against Mind Worms and other alien units.
 ^
 With proper breeding and bonding techniques, Mind Worms can also be bred
@@ -1292,7 +1311,7 @@ members, is often used as a nesting place by Mind Worms, and can even
 float large land units.
 ^
 Isles of the Deep and other alien creatures can engage in $LINK<Psi Combat=10031>,
-in which weapon and armor strengths are ignored.
+in which weapon and armor strengths matter little (each point adds only 5%).
 $LINK<Morale=10027> level is quite important in defending against
 Isles of the Deep and other alien units.
 ^
@@ -1327,9 +1346,7 @@ These small, prefab {foils} were stored aboard the U.N.S. Unity, ready
 for use exploring Planet's seas.
 
 #CHASSISDESC0
-{Infantry} units move slowly but are inexpensive and have important
-advantages in battle. Infantry units gain a +25% combat advantage
-when attacking enemy bases directly.
+{Infantry} units move slowly but are inexpensive.
 
 #CHASSISDESC1
 Mobile {Speeder} units can move quickly across Planet's surface.
@@ -1434,8 +1451,8 @@ The more powerful the weapon the stronger the attack.
 
 #WEAPONDESC15
 The {Psi Attack} weapon allows a conventional unit to make Psi
-attacks. Weapons and armor are ignored in $LINK<Psi Combat=10031>, and the
-attacker receives a 3 to 2 advantage on land (1 to 1 at sea).
+attacks. Weapons and armor matter little in $LINK<Psi Combat=10031> (each point
+adds only 5%), and the attacker receives a 6 to 5 advantage.
 
 #WEAPONDESC16
 The quasi-nuclear {Planet Buster} is the future's ultimate
@@ -1502,12 +1519,8 @@ The {Conventional Payload} weapons package can be used to create
 conventional missiles. It can be used only with the $LINK<Missile=40008>
 chassis.
 ^
-Conventional missiles attack at the following strengths:
-^
-^Fission: {9}
-^Fusion: {18}
-^Quantum: {27}
-^Singularity: {36}
+Conventional missiles attack with strength {18}. Each more advanced
+$LINK<reactor=50001> adds a {+25%} combat bonus.
 
 #ABILDESC0
 The {Super Former} ability doubles the speed at which a unit performs
@@ -1549,6 +1562,7 @@ a {-50%} penalty if they attack ground or naval units.
 ^
 Air-to-air combat is resolved by comparing attack factors -- the armor
 value is ignored.
+^The attack bonus also applies to a unit defending in air-to-air interception.
 
 #ABILDESC6
 A {Deep Pressure Hull} allows a sea unit to function as a submarine.
@@ -1633,15 +1647,16 @@ while in transit.
 {Non-Lethal Methods} grants a unit an extra police power (each unit eliminates three $LINK<drones=10052> rather than two).
 
 #ABILDESC12
-{Polymorphic Encryption} doubles all stacked and adjacent friendly units resistance to probe team
-subversion.
+Each unit with {Polymorphic Encryption} raises the cost to subvert friendly units on the
+same and adjacent squares: one such unit doubles it, two triple it.
 
 #ARMORDESC
 A unit's {armor} strength determines its combat strength when attacked.
 The stronger the armor the better the defense.
 
 #REACTORDESC
-A unit's {reactor} reduces unit cost by {~20%} for each more advanced model.
+A unit's {reactor} does not change its hit points in combat. Each more advanced model
+adds {50%} to unit cost and gives a {+25%} bonus to conventional combat strength.
 
 ;Beginning of SMACX stuff
 
@@ -1652,8 +1667,7 @@ also receives a +2 $LINK<PROBE=130008> rating.
 
 #; Brood Pit
 #HELPFAC35
-+1 $LINK<lifecycle=10027> bonus to native units built here. -25% cost of alien units. Negative $LINK<LIFECYCLE=130004> effects
-cancelled in base square. Base also receives a $LINK<+2 POLICE=130005> rating.
++1 $LINK<lifecycle=10027> bonus to native units built here. -25% cost of alien units. Base also receives a $LINK<+2 POLICE=130005> rating.
 
 #; Aquafarm
 #HELPFAC36
@@ -1695,10 +1709,11 @@ be destroyed by $LINK<Orbital Defense Pods=100068> or $LINK<Probe Teams=30006>.
 Increases resources harvested from $LINK<monolith=10028> and $LINK<fungus=10030> squares 
 depending on your overall $LINK<PLANET=130007> rating, as follows:
 ^
-^0 Planet:   +1 $LINK<Energy=10059>
-^+1 Planet:  +1 $LINK<Nutrient=10057>, +1 Energy
-^+2 Planet:  +1 Nutrient, +1 Energy, +1 $LINK<Mineral=10058>
-^+3 Planet:  +1 Nutrient, +2 Energy, +1 Mineral
+^0 Planet and below: no bonus
+^+1 Planet:  +1 $LINK<Energy=10059>
+^+2 Planet:  +1 $LINK<Nutrient=10057>, +1 Energy
+^+3 Planet:  +1 Nutrient, +1 Energy, +1 $LINK<Mineral=10058>
+^+4 Planet:  +1 Nutrient, +2 Energy, +1 Mineral
 
 #; The Nethack Terminus
 #HELPPROJ34
@@ -1744,7 +1759,7 @@ easy prey, catching unwary ships that travel too close to $LINK<fungus=10030>. W
 these creatures are extremely hard to detect until they begin their attack.
 
 Sealurks can engage in $LINK<Psi Combat=10031> when attacked,
-in which weapon and armor strengths are ignored.
+in which weapon and armor strengths matter little (each point adds only 5%).
 $LINK<Morale=10027> level is quite important when attacking Sealurks.
 ^
 With proper breeding and bonding techniques, Sealurks can
@@ -1760,7 +1775,7 @@ destroy manmade or Progenitor improvements from a range of two squares away. The
 spores are also effective against units.
 ^
 Spore Launchers can engage in $LINK<Psi Combat=10031> when attacked,
-in which weapon and armor strengths are ignored.
+in which weapon and armor strengths matter little (each point adds only 5%).
 $LINK<Morale=10027> level is quite important when attacking Spore Launchers.
 ^
 With proper breeding and bonding techniques, Spore Launchers can
@@ -1805,12 +1820,11 @@ Progenitors also built the Ogre with the $LINK<Dissociative Wave=80025> special 
 {Fungal Towers} act as a localized nervous system for $LINK<fungus=10030> patches.
 These Towers are massive, jumbled tangles of Mind Worms, fungus, and other strange native
 life forms. Although the Towers cannot move or attack, they block movement through their
-terrain and exert a $LINK<zone of control=10050> that can impede units in the area. 
+terrain and exert a $LINK<zone of control=10050> that can impede units in the area.
 ^
 When attacked, the Fungal Towers can engage in $LINK<Psi Combat=10031>,
-in which weapon and armor strengths are ignored.
-$LINK<Morale=10027> level is quite important when attacking Fungal Towers. When attacked, Fungal
-Towers receive a 50% bonus due to their ability to co-ordinate and direct native life forms in the area.
+in which weapon and armor strengths matter little (each point adds only 5%).
+$LINK<Morale=10027> level is quite important when attacking Fungal Towers.
 ^
 The size and power of Fungal Towers depends on the amount of fungus adjacent to the Tower.
 Towers can also generate fungus in nearby empty squares.
@@ -1822,7 +1836,7 @@ In the first few years following Planetfall, these can be used as weapons in a p
 
 #WEAPONDESC12
 The {Resonance Laser} functions both as a laser and a powerful disruptive force on 
-local resonance fields. Its base attack factor is 6, and it receives a +25% bonus 
+local resonance fields. Its base attack factor is 3, and it receives a +25% bonus 
 when engaging in a $LINK<psi attack=10031>.
 
 #WEAPONDESC13
@@ -1858,8 +1872,8 @@ delivery platforms instead of combat units, and so may not target bases or units
 #ARMORDESC9
 {Psi Defense} armor confers the same defensive ability possessed by native units 
 such as $LINK<Mind Worms=30008>. A unit equipped with psi defense engages in $LINK<psi combat=10031>
-when attacked, in which weapon and armor strengths are ignored, and the attacker
-is given a 3 to 2 advantage on land. $LINK<Morale=10027> level is quite important when
+when attacked, in which weapon and armor strengths matter little (each point adds only 5%),
+and the attacker is given a 6 to 5 advantage. $LINK<Morale=10027> level is quite important when
 attacking a unit equipped with psi defense.
 
 #ARMORDESC10

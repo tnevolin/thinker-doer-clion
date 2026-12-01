@@ -1233,29 +1233,31 @@ __cdecl int calculateNotPrototypedComponentsCostForDesign(int chassisId, int wea
 
 }
 
-__cdecl int getActiveFactionMineralCostFactor()
+/*
+Returns the number of minerals an artifact adds to base production.
+With the mineral contribution fix it is scaled by the faction mineral cost factor,
+so it gives the same number of mineral rows regardless of INDUSTRY rating.
+*/
+int getArtifactMineralContribution(int vehicleId)
 {
-	return mod_cost_factor(*CurrentFaction, RSC_MINERAL, -1);
+	VEH &vehicle = Vehs[vehicleId];
+
+	int mineralCostFactor = conf.fix_mineral_contribution ? mod_cost_factor(vehicle.faction_id, RSC_MINERAL, -1) : 10;
+
+	return Units[vehicle.unit_id].cost * mineralCostFactor / 2;
+
 }
 
-__cdecl void displayArtifactMineralContributionInformation(int input_string_pointer, int output_string_pointer)
+/*
+Appends artifact mineral contribution information to the menu item text.
+*/
+void appendArtifactMineralContributionInformation(char *text, int vehicleId)
 {
-	// execute original function
-	
-	tx_parse_string(input_string_pointer, output_string_pointer);
-	
-	// calculate artifact mineral contribution
-	
-	int artifactMineralContribution = Units[BSC_ALIEN_ARTIFACT].cost * mod_cost_factor(*CurrentFaction, RSC_MINERAL, -1) / 2;
-	
-	// get output string pointer
-	
-	char *output = (char *)output_string_pointer;
-	
-	// append information to string
-	
-	sprintf(output + strlen(output), "  %d minerals will be added to production", artifactMineralContribution);
-	
+	if (!conf.fix_mineral_contribution)
+		return;
+
+	sprintf(text + strlen(text), "  %d minerals will be added to production", getArtifactMineralContribution(vehicleId));
+
 }
 
 /*

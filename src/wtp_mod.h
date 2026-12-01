@@ -136,8 +136,8 @@ int calculateNotPrototypedComponentsCost(int chassisId, int weaponId, int armorI
 int calculateNotPrototypedComponentsCost(int factionId, int chassisId, int weaponId, int armorId);
 int calculateNotPrototypedComponentsCost(int unitId);
 __cdecl int calculateNotPrototypedComponentsCostForDesign(int chassisId, int weaponId, int armorId, int chassisPrototyped, int weaponPrototyped, int armorPrototyped);
-__cdecl int getActiveFactionMineralCostFactor();
-__cdecl void displayArtifactMineralContributionInformation(int input_string_pointer, int output_string_pointer);
+int getArtifactMineralContribution(int vehicleId);
+void appendArtifactMineralContributionInformation(char *text, int vehicleId);
 __cdecl int getCurrentBaseProductionMineralCost();
 int scaleValueToBasicMinieralCostMultiplier(int factionId, int value);
 __cdecl int modifiedSpyingForPactBaseProductionDisplay(int factionId);

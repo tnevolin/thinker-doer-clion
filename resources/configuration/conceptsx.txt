@@ -196,7 +196,7 @@ devices such as Planet Busters is considered a Major Atrocity.
 If you commit a Simple Atrocity, the other factions will likely impose
 commerce sanctions for ten or more years, depriving you of all trade with your
 Treaty and Pact partners. The faction against whom you committed the atrocity
-will probably remain your sworn enemy forever.
+will probably remain your sworn enemy for a long time.
 ^
 If you commit a Major Atrocity, you will be expelled from the
 $LINK<Planetary Council=10043> and
@@ -204,6 +204,10 @@ all factions will pronounce $LINK<Vendetta=10022> against you.
 ^
 Simple atrocities committed between factions of different species (i.e., 
 the $LINK<Progenitors=10063> and humans) do not invoke the wrath of other faction leaders.
+^
+Factions may eventually forgive: each turn a grudge is dropped with {4%} chance for a
+human offender and {10%} for a computer one. A major atrocity is forgotten with {2%}
+and {5%} chance respectively.
 
 #ADVCONCEPT25
 {Drone Riots} occur when the number of $LINK<Drones=10052> at a base exceeds the number of
@@ -215,12 +219,11 @@ Drone Riots can be prevented (or ended) by one of several methods: (a) building
 {psych-related facilities} such as $LINK<Recreation Commons=100006> will reduce the number of
 Drones at a base (b) if your social engineering $LINK<POLICE=130005> rating is high enough, you
 can place military units in your base to serve as "police" and impose order
-(c) Converting some workers to {Doctors} will increase the number of Talents, balancing
-out the drones.
+(c) Converting some workers to {Doctors} produces additional Psych (specialists do not
+affect happiness otherwise)
 (d) if your base produces enough energy, increasing your energy allocation to {Psych} will
-increase the number of
-Talents at your base (one talent for every two points of Psych produced), thereby
-restoring balance.
+remove Drones and, when none remain, create Talents (one citizen improved for every four
+points of Psych produced), thereby restoring balance.
 
 #ADVCONCEPT26
 A {Golden Age} occurs when a base has no $LINK<Drones=10052>, and
@@ -238,9 +241,12 @@ Elite. A unit receives a {+12.5% combat bonus} for each morale level. Morale pla
 a particularly important role in psi combat, and in combat between probe teams,
 since no weapon and armor values are considered in those cases.
 ^
-New units typically begin with {Very Green} morale, though this may be higher or lower
-depending on your social engineering $LINK<MORALE=130004> setting. A new unit's morale can also
+New units typically begin with {Very Green} morale. A new unit's morale can
 be increased if a base has a $LINK<Command Center=100027> or similar morale facility.
+^
+Your social engineering $LINK<MORALE=130004> rating does not change morale levels. Instead it
+gives a {10% combat bonus or penalty} per rating point to your combat units, except
+native life forms and probe teams.
 ^
 Alien units such as Mind Worms have {life cycles} which correspond to morale
 levels. Alien units are not affected by Command Centers and military facilities,
@@ -294,8 +300,9 @@ discovered.
 
 #ADVCONCEPT31
 Some units (usually alien creatures such as $LINK<Mind Worms=30008>) can engage in
-{PSI COMBAT}. In Psi Combat, weapon and armor strengths are ignored.
-$LINK<MORALE=130004> level becomes quite important in Psi Combat.
+{PSI COMBAT}. In Psi Combat, weapon and armor strengths matter little: each point adds
+only a 5% bonus. $LINK<Morale=10027> level and $LINK<PLANET=130007> rating become quite
+important in Psi Combat.
 
 #ADVCONCEPT32
 {Waypoints} can be set when giving a unit "go to" orders. One way to give a unit
@@ -377,14 +384,16 @@ Units which engage in combat may become damaged. Damage is indicated by
 a colored bar along the left side of a unit's status icon: Green represents
 light (or no) damage; Yellow and Red show increasing damage.
 ^
-Damage can be repaired if a unit skips its entire turn (SPACE BAR) at
-a friendly base. A severely damaged unit may have to repeat this
-operation for several turns. NOTE: Damage will not be repaired on any
+Damage can be repaired if a unit skips its entire turn (SPACE BAR). A unit restores 10% of
+its health per turn. A Command Center, Naval Yard or Aerospace Complex adds another 10%
+for ground, naval or air units in a base which is not rioting, as do lifecycle facilities
+for native units. The Nano Factory adds 10% everywhere. A severely damaged unit may have
+to repeat this operation for several turns. NOTE: Damage will not be repaired on any
 turn in which the unit is attacked or bombarded.
 ^
-Units can also conduct "field repair" (i.e. not at a base), but this
-process is much slower and is only effective if the unit has sustained
-more than 10% damage.
+Units conducting "field repair" (i.e. not at a base) recover only up to 80% of health.
+This limit does not apply to native units in fungus, to your units in fungus if you have
+the Xenoempathy Dome, or to any of your units if you have the Nano Factory.
 
 #ADVCONCEPT39
 You may use the Design Workshop screen to create new unit types.
@@ -436,7 +445,7 @@ and $LINK<Hybrid Forest=100014> facilities.
 As your industrial output (minerals) increases, ecological damage
 will also take place. This effect can be reduced by building the
 $LINK<Centauri Preserve=100031>, $LINK<Temple of Planet=100032>,
-and $LINK<Nanoreplicator=100020>
+and $LINK<Quantum Converter=100021>
 facilities.
 
 #ADVCONCEPT43
@@ -512,8 +521,8 @@ the course of the game as bases are built, conquered, and destroyed.
 Other faction leaders may take offense if you move units into their
 territory, particularly if you have signed a $LINK<Treaty of Friendship=10020>.
 ^
-Territory never extends more than 7 squares from a land base, or
-3 from a sea base.
+Coastal bases also claim adjacent sea areas. Territory never extends more than
+7 squares from a base.
 
 #ADVCONCEPT48
 Your {might} is a measure of your overall standing in comparison to
@@ -533,7 +542,6 @@ when the following conditions are met:
 ^
 ^* Unit incurs 50% damage, relative to what it started the combat with.
 ^* Unit is faster than its attacker, taking initial damage into account.
-^* Unit is alone in its square.
 ^* Unit did not attack on its last turn.
 ^* Unit is a combat unit (non-combat units may never disengage).
 ^* Neither attacker nor defender is an air unit.
@@ -567,6 +575,9 @@ naval or artillery unit, the bombardment is cancelled and an
 {Artillery Duel} is initiated, with the attacking and defending
 artillery (or naval) units fighting attack-vs-attack strength. Armor
 values are ignored for Artillery Duels.
+^
+Base and sensor bonuses apply to both sides of an {Artillery Duel}. Bombardment of units
+outside of bases ignores rough terrain defense bonuses.
 
 #ADVCONCEPT52
 {Drones} are discontented, undereducated citizens which
@@ -582,8 +593,9 @@ as many Talents as $LINK<Drones=10052>, no $LINK<Drone Riot=10025> will occur.
 
 #ADVCONCEPT54
 Energy diverted to {Psych} is used to improve the quality of life
-your citizens experience. Every two units of energy diverted to Psych
-will create an additional {Talent} in that base.
+your citizens experience. Every four units of energy diverted to Psych
+remove one {Drone} in that base, or create an additional {Talent} when no Drones remain.
+A superdrone takes eight units.
 
 #ADVCONCEPT55
 Certain major {Landmarks} on Planet's surface convey special bonuses:
@@ -637,6 +649,11 @@ Surplus minerals are applied to production of $LINK<facilities=100029>,
 units, and $LINK<secret projects=110102> which a base
 is creating. When sufficient minerals are
 accumulated, the facility or unit is built.
+^
+If minerals are not sufficient to support all units, support is paid with {6} energy
+credits per mineral from $LINK<Energy Reserves=10062>.
+^
+Excess minerals carry over to the next production.
 
 #ADVCONCEPT59
 {Energy} is produced in squares with $LINK<Solar Collectors=90003>, particularly
@@ -667,17 +684,17 @@ you allocate to $LINK<Economy=10060> on the Social Engineering screen.
 
 #ADVCONCEPT0
 Unit cost is defined by following factors:
-^- Each more advanced reactor reduces weapon/armor cost by ~20%.
+^- Each more advanced reactor increases unit cost by 50%.
 ^- Primary component contributes its full cost.
 ^- Secondary component contributes half of its cost.
 ^- Chassis cost factor multiplies unit cost.
 ^- Ability cost factor multiplies unit cost and its flat cost added on top.
 ^
-^The above result is rounded normally to get number of mineral rows.
+^The above result is rounded down to get number of mineral rows.
 ^Minimum cost = Reactor power
 ^
 ^Special rules for non combat units:
-^Colony, Former, Supply on foil/cruiser costs same as their infantry/speeder analogues.
+^Colony, Former, Transport, Supply on foil/cruiser costs same as their infantry/speeder analogues.
 
 
 #ADVCONCEPT1
@@ -688,7 +705,7 @@ inefficiency = energy * hqDistance / maxDistance - energy * (4 + EFFICIENCY) / 8
 Clumped at 0 to energy.
 ^energy | Amount of energy produced by base this turn.
 ^maxDistance | half of equatorial circumference
-^hqDistance | Distance from $LINK<Headquarters=100001> base (maxDistance if no HQ).
+^hqDistance | Distance from $LINK<Headquarters=100001> base (twice maxDistance if no HQ).
 ^EFFICIENCY | $LINK<EFFICIENCY=130001> at base (+2 if $LINK<Children's Creche=100002>).
 
 #ADVCONCEPT2
@@ -702,13 +719,14 @@ in squares which are actually being worked count double.
 ^(2) Add an extra +8 for each Borehole, +6 for each Mirror, and +4 for each Condenser.
 ^(3) Subract 1 for each $LINK<Forest=90004>.
 ^(4) Halve for each $LINK<Tree Farm=100013> or $LINK<Hybrid Forest=100014>.
-^(5) Divide this value by 8, and reduce by up to 16 plus # of previous
-damages. Set this number aside.
+^(5) Divide this value by 8, and reduce by up to the clean limit:
+16 plus # of previous damages plus # of Tree Farms, Hybrid Forests, Centauri Preserves
+and Temples of Planet built. Set this number aside.
 ^(6) Take the number of minerals produced this turn (but not from Orbit)
 ^(7) Divide minerals by 1 plus # of $LINK<Centauri Preserve=100031>,
 $LINK<Temple of Planet=100032>,
-$LINK<Nanoreplicator=100020>.
-^(8) If result from 5 was reduced by less than 16+#, reduce result 7
+$LINK<Quantum Converter=100021>, and Pholus Mutagen.
+^(8) If result from 5 was reduced by less than the clean limit, reduce result 7
 by remaining amount.
 ^(9) Sum the values of (5) and (8), and add +5 for each major $LINK<atrocity=10024>.
 ^(10) If Alpha Prime is at perihelion (20 years out of every 80), double
@@ -732,7 +750,7 @@ $LINK<Pacts=10019>, as follows:
 ^(5) Now, for each individual base, the commerce formula is as follows:
 ^       (ValueFromStep4) * (CommerceTech+1) / (TotalCommerceTech+1)
 ^(6) CommerceTech is the total # of economic technologies discovered, plus
-faction & social bonuses.
+faction, social and Merchant Exchange bonuses.
 ^(7) TotalCommerceTech is the total # of economic technologies in the game.
 ^(8) Now, using the value from step 5, divide by 2 if no Pact (e.g. only a Treaty)
 ^(9) Add +1 if you are $LINK<Planetary Governor=10044>.
@@ -802,7 +820,7 @@ are split between all winning factions based on relative population.
 
 #ADVCONCEPT8
 You may win an Economic Victory by cornering the Global Energy Market.
-You must have discovered $LINK<Planetary Economics=140061> in order to pursue such
+You must have discovered $LINK<Adaptive Economics=140081> in order to pursue such
 a plan.
 ^
 Cornering the Global Energy Market will require a sum of energy credits
@@ -953,16 +971,17 @@ if either Progenitor faction succeeds in the completion of such a Communicator, 
 heralds the end of human habitation on Planet.
 
 #ADVCONCEPT15
-{Subversion} basic cost = 30 * unit cost
+{Subversion} basic cost = 60 * unit cost
 ^modifiers:
 ^  * (2 - distance to HQ / (map width / 4)), if HQ is closer than (map width / 4)
 ^  * (1 + number of units with PE on same or adjacent tiles)
 ^  * (2), for colony and former
+^  * probing faction, secret project and PROBE rating modifiers
 ^
 {Mind Control} basic cost is the sum of below
-^  8 * each surplus nutrient
-^  8 * each surplus mineral
-^  4 * each economy, psych, lab
+^  16 * each surplus nutrient
+^  16 * each surplus mineral
+^  8 * each economy, psych, lab
 ^  10 * each facility cost
 ^  80 * each SP cost
 ^modifiers:
@@ -977,6 +996,7 @@ heralds the end of human habitation on Planet.
 ^
 ^ {Corner market} cost calculation uses the above value.
 ^ {Mind Control} also adds the cost of all subverted units on top of that.
+^ Probing faction, secret project, facility and PROBE rating modifiers apply to the final {Mind Control} cost.
 
 #CONCEPT0
 Welcome to {The Will to Power} mod!
@@ -1051,7 +1071,7 @@ Society effects changes are described in corresponding effect articles.
 #CONCEPT5
 Various combat changes.
 ^
-^- Reactor does not increase unit hit points and instead makes it slightly cheaper down to half with the lastest one.
+^- Reactor does not increase unit hit points. Each more advanced one gives {+25%} conventional combat bonus.
 ^- Weapon offence and Armor defense are progressing together alloweing defense to play its role.
 ^- Combat round odds are fixed to reflect displayed odds. OG bug.
 ^- Base defenses are smoothens up: intrinsic = {+50%}, first level = {+100%}, first + second levels = {+150%}.
@@ -1064,15 +1084,13 @@ Various combat changes.
 #CONCEPT6
 Unit cost is completely reworked toward simplification and adopting Civ 1/2 progression.
 ^
-^- Reactor does not change combat unit hit points but reduces its cost by ~20%.
+^- Reactor does not change combat unit hit points. Each more advanced one increases unit cost by {50%}.
 ^- Base weapon/armor cost is equal to its strength.
 ^- Unit with equal weapon and armor strength is {50%} more expensive.
 ^- Chassis multiplies unit cost. Faster units are usually {50%} more expensive.
 ^- - Sea chassis cost {combat/probe}: foil = speeder, cruiser = hovertank.
 ^- - Sea chassis cost {non combat}: foil = infantry, cruiser = speeder.
 ^- Abilities may multiply the cost as in OG or they may add flat cost.
-^- PB, Tectonic/Fungal {cost} is proportional to their reactor power.
-^- Probe armor cost is halved.
 ^- Prototype cost applies to the new {item}, not the whole unit.
 
 #CONCEPT7
@@ -1091,8 +1109,6 @@ Subvertion pulls unit to the probe tile allowing subverting from stack.
 ^Polymorphic Encryption increases subversion cost for all stacked and adjacent units.
 ^
 ^Infiltration expires and can be renewed/prolonged any time.
-^
-^Introduce Genetic Plague probe action is now much more riskier.
 ^
 ^Mind control cost accurately summarizes all factors:
 ^- Surplus resources: nutrient, mineral, energy
@@ -1116,6 +1132,6 @@ Base psych is reworked to simplify rules and avoid abuses.
 ^- Base credits may be converted to psych to educate enough citizens as needed for specialists conversion.
 
 #CONCEPT11
-Road doubles movement and magtube triples.
+Road triples movement speed and magtube increases it six times.
 
 # ; This line must remain at end of file

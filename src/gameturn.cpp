@@ -1573,15 +1573,6 @@ void __cdecl faction_upkeep(int faction_id) {
     repair_phase(faction_id);
     do_all_non_input();
     production_phase(faction_id);
-
-    // [WTP]
-    // Merchant Exchange increases commerce
-    if (has_project(FAC_MERCHANT_EXCHANGE, faction_id))
-    {
-        f->tech_commerce_bonus += conf.merchant_exchange_commerce_bonus;
-    }
-    //
-
     do_all_non_input();
     if (full_game_turn()) {
         // [WTP]

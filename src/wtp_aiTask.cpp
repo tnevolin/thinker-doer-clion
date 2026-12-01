@@ -2,6 +2,7 @@
 #include "wtp_aiTask.h"
 
 #include "wtp_game.h"
+#include "wtp_mod.h"
 #include "wtp_aiMove.h"
 #include "wtp_aiMoveCombat.h"
 
@@ -639,8 +640,9 @@ int Task::executeArtifactContribute(int vehicleId)
 			{
 				// destroy vehicle and contribute to project
 
+				int mineralContribution = getArtifactMineralContribution(vehicleId);
 				killVehicle(vehicleId);
-				base->minerals_accumulated += 50;
+				base->minerals_accumulated += mineralContribution;
 
 				return EM_DONE;
 

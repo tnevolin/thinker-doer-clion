@@ -2036,6 +2036,10 @@ int __cdecl order_veh(int veh_id, int offset, int flag) {
                         StrBuffer[0] = 0;
                         parse_says(1, Facility[abs(item_id)].name, -1, -1);
                         parse_string(str, StrBuffer);
+                        // [WTP]
+                        // show the artifact mineral contribution
+                        appendArtifactMineralContributionInformation(StrBuffer, veh_id);
+                        //
                         Dialogs_item(&cur_popup.dialogs, StrBuffer, 2);
                         ++dialog_cnt;
                         if (!is_human(veh_fc_id)) {
@@ -2048,6 +2052,10 @@ int __cdecl order_veh(int veh_id, int offset, int flag) {
                             StrBuffer[0] = 0;
                             parse_says(2, Units[item_id].name, -1, -1);
                             parse_string(str, StrBuffer);
+                            // [WTP]
+                            // show the artifact mineral contribution
+                            appendArtifactMineralContributionInformation(StrBuffer, veh_id);
+                            //
                             Dialogs_item(&cur_popup.dialogs, StrBuffer, 2);
                             ++dialog_cnt;
                         }
@@ -3390,7 +3398,13 @@ MOV_UPKEEP:
                 goto MOV_END;
             }
         } else if (Vehs[veh_id].movement_turns == 2) {
+            // [WTP]
+            // artifact mineral contribution does not depend on INDUSTRY rating
+            /*
             int mins = 10 * Units[Vehs[veh_id].unit_id].cost / 2 + Bases[base_id].minerals_accumulated;
+            */
+            int mins = getArtifactMineralContribution(veh_id) + Bases[base_id].minerals_accumulated;
+            //
             Bases[base_id].minerals_accumulated = mins;
             Bases[base_id].minerals_accumulated_2 = mins;
             Bases[base_id].production_id_last = Bases[base_id].queue_items[0];

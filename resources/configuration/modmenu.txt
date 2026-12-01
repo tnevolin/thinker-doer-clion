@@ -241,24 +241,25 @@ Advanced Ecological Engineering.
 #HELPFAC1
 Administrative center of your colony.
 $LINK<+1 ENERGY=43>. No $LINK<inefficiency=25>.
-Units defending here will receive a $LINK<+1 MORALE=11> modifier.
 ^
 Enemy $LINK<probe teams=30006> may not attempt mind control here.
 
 #HELPFAC2
 Base receives +2 on $LINK<GROWTH=130006> scale and +2 on
 $LINK<EFFICIENCY=130001> scale when determining the $LINK<inefficiency=25>.
-^
-Reduces base's vulnerability to enemy mind control.
 
 #HELPFAC4
 Unit defending at base receives 100% defense bonus against [conventional land] attack.
+^Your units within two squares of the base and outside of bases receive {25%} defense
+bonus against such attack.
 ^$LINK<Psi Attack=10054> ignores this and other defensive facilities.
 ^
 ^Prevents population loss if the last defender is destroyed.
 
 #HELPFAC28
 Unit defending at base receives 100% defense bonus against [conventional sea] attack.
+^Your units within two squares of the base and outside of bases receive {25%} defense
+bonus against such attack.
 ^$LINK<Psi Attack=10054> ignores this and other defensive facilities.
 ^
 ^Repairs damaged naval units quickly.
@@ -266,6 +267,8 @@ Unit defending at base receives 100% defense bonus against [conventional sea] at
 
 #HELPFAC29
 Unit defending at base receives 100% defense bonus against [conventional air] attack.
+^Your units within two squares of the base and outside of bases receive {25%} defense
+bonus against such attack.
 ^$LINK<Psi Attack=10054> ignores this and other defensive facilities.
 ^
 ^Repairs damaged air units quickly.
@@ -273,8 +276,9 @@ Unit defending at base receives 100% defense bonus against [conventional air] at
 ^Base must have an Aerospace complex before it can produce space-based improvements.
 
 #HELPPROJ7
-New base begins at population level 2 less than the faction average base size rounded down.
-^One less $LINK<drone=10052> at all bases of population level 3 and under.
+New base begins at population level 2 less than the faction average base size rounded down,
+but no less than 1 and no more than 3.
+^Two less $LINK<drones=10052> at all bases of population level 3 and under.
 
 #HELPPROJ8
 All $LINK<Xenofungus=14> squares are treated as $LINK<roads=90005>, and the

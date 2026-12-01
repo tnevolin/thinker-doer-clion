@@ -5,8 +5,10 @@
 * [Bug] HSA was killing probes even when configuration was set not to. Fixed.
 * [Bug] Genejack Factory did not give bonus to flat/rolling mines. Fixed.
 * [Bug] Reactor combat bonus was not applied to armor of units without conventional weapon. Fixed.
-
-* Synchronized some Datalinks articles to match WTP features.
+* [Bug] Merchant Exchange commerce bonus did not apply to owner income. Fixed.
+* [Bug] Alien Artifact mineral contribution to production depended on INDUSTRY rating. Fixed.
+* Help texts updated to match current configuration.
+* Road multiplies speed 3 times and magtube 6 times.
 
 # Version 434
 

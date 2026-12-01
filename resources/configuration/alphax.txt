@@ -716,11 +716,11 @@ Stockpile Energy,              0, 0, None,    Disable,  Minerals to Energy
 The Human Genome Project,     40, 0, Biogen,  Disable,  +1 Talent Each Base,            -1, 0, 0, 1, 1,
 The Command Nexus,            60, 0, DocLoy,  Disable,  Command Center Each Base,        1, 2, 0,-1, 0,
 The Weather Paradigm,         40, 0, Ecology, Disable,  Terraform Rate +50%,             0, 0, 0, 2, 1,
-The Merchant Exchange,        20, 0, Indust,  Disable,  +1 Energy Each Square Here,      0, 0, 1, 2, 0,
+The Merchant Exchange,        20, 0, Indust,  Disable,  +1 Commerce,                     0, 0, 1, 2, 0,
 The Empath Guild,             60, 0, CentEmp, Disable,  Commlink For Every Faction,     -2, 0, 0, 0, 0,
 The Citizens' Defense Force,  60, 0, Integ,   Disable,  Perimeter Defense Each Base,     0, 1, 0, 0, 0,
 The Virtual World,            60, 0, PlaNets, Disable,  Network Nodes Help Drones,       0, 0, 2, 0, 0,
-The Planetary Transit System, 40, 0, IndAuto, Disable,  New Bases Begin At Size 3,       0, 0, 0, 1, 2,
+The Planetary Transit System, 40, 0, IndAuto, Disable,  New Bases Up To Size 3,          0, 0, 0, 1, 2,
 The Xenoempathy Dome,         40, 0, CentMed, Disable,  Fungus Movement Bonus,           0,-1, 0, 0, 2,
 The Neural Amplifier,         80, 0, Neural,  Disable,  Psi Defense +50%,                0, 0, 0, 0, 0,
 The Maritime Control Center,  60, 0, DocInit, Disable,  Naval Movement +2; Naval Bases,  1, 1, 0, 0, 0,
@@ -922,15 +922,15 @@ Thought Control, WillPow,   ++POLICE,     ++MORALE,     ++PROBE,     ---SUPPORT
  1, Extra talents at each base!
 
 #SOCMORALE
--4, -3 Morale; + modifiers halved
--3, -2 Morale; + modifiers halved
--2, -1 Morale; + modifiers halved
--1, -1 Morale
- 0, Normal Morale
- 1, +1 Morale
- 2, +1 Morale (+2 on defense)
- 3, +2 Morale! (+3 on defense)
- 4, +3 Morale!!
+-4, 40% combat malus
+-3, 30% combat malus
+-2, 20% combat malus
+-1, 10% combat malus
+ 0, No combat bonus/malus
+ 1, 10% combat bonus
+ 2, 20% combat bonus
+ 3, 30% combat bonus!
+ 4, 40% combat bonus!!
 
 #SOCPOLICE
 -5, Two extra drones for each military unit away from territory
@@ -941,7 +941,7 @@ Thought Control, WillPow,   ++POLICE,     ++MORALE,     ++PROBE,     ---SUPPORT
  0, Can use one military unit as police
  1, Can use up to 2 military units as police
  2, Can use up to 3 military units as police!
- 3, 3 units as police. Police effect doubled!!
+ 3, 3 units as police. +1 police effect!!
 
 #SOCGROWTH
 -3, NEAR-ZERO POPULATION GROWTH
