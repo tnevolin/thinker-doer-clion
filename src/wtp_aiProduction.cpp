@@ -538,8 +538,9 @@ Checks whether WTP's production evaluators actually cover this unit type.
 Non-combat roles (colony/former/crawler) are identified by their module weapon, not
 by being unarmed, so they are listed explicitly in MANAGED_UNIT_TYPES.
 
-Combat-classified units (isCombatUnit: nonzero weapon offense value) are managed by
-default, with two carve-outs for weapon types no evaluator actually prices:
+Combat-classified units (isCombatUnit: nonzero weapon offense value) are managed only
+in the roles WTP still prices (defenders, pod poppers), with a carve-out for weapon types
+no evaluator prices at all:
 - superweapons (planet buster and the other single-strike payloads) - UNMANAGED_COMBAT_WEAPON_TYPES
 - probes are only evaluated in their defensive (infantry chassis) role so far;
   offensive probes (any other chassis) are not managed yet
@@ -579,9 +580,19 @@ bool isManagedUnit(int unitId)
 	if (UNMANAGED_COMBAT_WEAPON_TYPES.count(Units[unitId].weapon_id) != 0)
 		return false;
 
-	// remaining armed combat units
+	// armed combat units
 
-	return isCombatUnit(unitId);
+	if (!isCombatUnit(unitId))
+		return false;
+
+	// WTP does not move combat units: Thinker does. Offensive demand (territory protection and
+	// enemy base assault) is priced from WTP combat targets, which do not exist, so WTP would
+	// override the pre-WTP choice with nothing to replace it.
+	// Only the roles priced independently of combat targets stay managed:
+	// base and bunker defenders, and pod poppers.
+	// All other combat units follow the pre-WTP (Thinker) choice.
+
+	return isInfantryDefensiveUnit(unitId) || isPodPoppingUnit(unitId);
 
 }
 
