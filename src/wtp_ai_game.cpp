@@ -1077,12 +1077,12 @@ double CombatData::getProtectSufficiency(bool artillery)
 		trace("\tassailants\n")
 		for (Combattant &assailant : assailants)
 		{
-			trace("\t\t[%4d] weight=%5.2f health=%5.2f remainingHealth=%5.2f\n", getInitialVehicleIdByPad0(assailant.pad0), assailant.weight, assailant.health, assailant.remainingHealth);
+			trace("\t\t[%4d] weight=%5.2f health=%5.2f remainingHealth=%5.2f\n", assailant.pad0, assailant.weight, assailant.health, assailant.remainingHealth);
 		}
 		trace("\tprotectors\n")
 		for (Combattant &protector : protectors)
 		{
-			trace("\t\t[%4d] weight=%5.2f health=%5.2f remainingHealth=%5.2f\n", getInitialVehicleIdByPad0(protector.pad0), protector.weight, protector.health, protector.remainingHealth);
+			trace("\t\t[%4d] weight=%5.2f health=%5.2f remainingHealth=%5.2f\n", protector.pad0, protector.weight, protector.health, protector.remainingHealth);
 		}
 	}
 	
@@ -1213,15 +1213,6 @@ double CombatData::getProtectorCombattantContribution(Combattant &combattant)
 	
 }
 
-double CombatData::getAssailantUnitContribution(int factionId, int unitId)
-{
-	assailants.emplace_back(factionId, unitId, 1.0, /*airbase*/false);
-	Combattant &combattant = assailants.back();
-	double contribution = getAssailantCombattantContribution(combattant);
-	assailants.pop_back();
-	return contribution;
-}
-
 double CombatData::getProtectorUnitContribution(int factionId, int unitId)
 {
 	protectors.emplace_back(factionId, unitId, 1.0, /*airbase*/airbase);
@@ -1302,12 +1293,12 @@ void CombatData::compute(robin_hood::unordered_flat_map<int, double> assailantVe
 		trace("\tassailants\n")
 		for (Combattant &assailant : assailants)
 		{
-			trace("\t\t[%4d] weight=%5.2f health=%5.2f remainingHealth=%5.2f\n", getInitialVehicleIdByPad0(assailant.pad0), assailant.weight, assailant.health, assailant.remainingHealth);
+			trace("\t\t[%4d] weight=%5.2f health=%5.2f remainingHealth=%5.2f\n", assailant.pad0, assailant.weight, assailant.health, assailant.remainingHealth);
 		}
 		trace("\tprotectors\n")
 		for (Combattant &protector : protectors)
 		{
-			trace("\t\t[%4d] weight=%5.2f health=%5.2f remainingHealth=%5.2f\n", getInitialVehicleIdByPad0(protector.pad0), protector.weight, protector.health, protector.remainingHealth);
+			trace("\t\t[%4d] weight=%5.2f health=%5.2f remainingHealth=%5.2f\n", protector.pad0, protector.weight, protector.health, protector.remainingHealth);
 		}
 	}
 	
@@ -1439,12 +1430,12 @@ void CombatData::compute(robin_hood::unordered_flat_map<int, double> assailantVe
 		trace("\tassailants\n")
 		for (Combattant &assailant : assailants)
 		{
-			trace("\t\t[%4d] weight=%5.2f health=%5.2f remainingHealth=%5.2f\n", getInitialVehicleIdByPad0(assailant.pad0), assailant.weight, assailant.health, assailant.remainingHealth);
+			trace("\t\t[%4d] weight=%5.2f health=%5.2f remainingHealth=%5.2f\n", assailant.pad0, assailant.weight, assailant.health, assailant.remainingHealth);
 		}
 		trace("\tprotectors\n")
 		for (Combattant &protector : protectors)
 		{
-			trace("\t\t[%4d] weight=%5.2f health=%5.2f remainingHealth=%5.2f\n", getInitialVehicleIdByPad0(protector.pad0), protector.weight, protector.health, protector.remainingHealth);
+			trace("\t\t[%4d] weight=%5.2f health=%5.2f remainingHealth=%5.2f\n", protector.pad0, protector.weight, protector.health, protector.remainingHealth);
 		}
 	}
 	
@@ -1536,12 +1527,12 @@ void CombatData::compute(robin_hood::unordered_flat_map<int, double> assailantVe
 		trace("\tassailants\n")
 		for (Combattant &assailant : assailants)
 		{
-			trace("\t\t[%4d] weight=%5.2f health=%5.2f remainingHealth=%5.2f\n", getInitialVehicleIdByPad0(assailant.pad0), assailant.weight, assailant.health, assailant.remainingHealth);
+			trace("\t\t[%4d] weight=%5.2f health=%5.2f remainingHealth=%5.2f\n", assailant.pad0, assailant.weight, assailant.health, assailant.remainingHealth);
 		}
 		trace("\tprotectors\n")
 		for (Combattant &protector : protectors)
 		{
-			trace("\t\t[%4d] weight=%5.2f health=%5.2f remainingHealth=%5.2f\n", getInitialVehicleIdByPad0(protector.pad0), protector.weight, protector.health, protector.remainingHealth);
+			trace("\t\t[%4d] weight=%5.2f health=%5.2f remainingHealth=%5.2f\n", protector.pad0, protector.weight, protector.health, protector.remainingHealth);
 		}
 	}
 	
@@ -1771,7 +1762,7 @@ CombattantEffect CombatData::getBestCombattantEffect(std::list<Combattant *> &at
 	{
 		if (bestAttacker != nullptr && bestDefender != nullptr)
 		{
-			trace("\tbestAttacker=[%4d] bestDefender=[%4d] bestCombatEffect=%5.2f\n", getInitialVehicleIdByPad0(bestAttacker->pad0), getInitialVehicleIdByPad0(bestDefender->pad0), bestCombatEffect);
+			trace("\tbestAttacker=[%4d] bestDefender=[%4d] bestCombatEffect=%5.2f\n", bestAttacker->pad0, bestDefender->pad0, bestCombatEffect);
 		}
 		else
 		{
@@ -3043,7 +3034,7 @@ double getVehicleDestructionGain(int vehicleId)
 		int baseRange = tileInfo.baseRanges.at(vehicle.triad());
 		
 		double travelTime = static_cast<double>(baseRange) / static_cast<double>(getVehicleSpeed(vehicleId));
-		double travelTimeCoefficient = getExponentialCoefficient(conf.ai_base_threat_travel_time_scale, travelTime);
+		double travelTimeCoefficient = getExponentialCoefficient(conf.ai_base_threat_travel_time_scale, getTurnDiscountTime(travelTime));
 		
 		vehicleDestructionGain *= travelTimeCoefficient;
 		
@@ -3328,6 +3319,19 @@ bool isOffensiveVehicle(int vehicleId)
 double getExponentialCoefficient(double scale, double value)
 {
 	return exp(-value / scale);
+}
+
+/*
+The time to discount by: the actions that happen this turn (time up to one turn) are not discounted.
+The second turn is discounted by one turn, the third by two turns, etc.
+*/
+double getTurnDiscountTime(double time)
+{
+	if (time == INF)
+		return INF;
+	
+	return std::max(0.0, std::ceil(time - 1.0e-6) - 1.0);
+	
 }
 
 double getStatisticalBaseSize(double age)
@@ -3757,8 +3761,9 @@ robin_hood::unordered_flat_map<MAP *, double> getPotentialArtilleryAttackTargets
 
 /*
 Searches for locations vehicle can melee attack at.
+targetFilter, if given, limits the targets to its tiles.
 */
-std::vector<AttackAction> getMeleeAttackActions(int vehicleId, bool regardObstacle, bool requireEnemy)
+std::vector<AttackAction> getMeleeAttackActions(int vehicleId, bool regardObstacle, bool requireEnemy, robin_hood::unordered_flat_set<MAP const *> const *targetFilter)
 {
 	std::vector<AttackAction> attackActions;
 	
@@ -3798,6 +3803,9 @@ std::vector<AttackAction> getMeleeAttackActions(int vehicleId, bool regardObstac
 			if (requireEnemy && !aiData.hasEnemyStack(targetTile))
 				continue;
 			
+			if (targetFilter != nullptr && !targetFilter->contains(targetTile))
+				continue;
+			
 			// can melee attack tile
 			
 			if (!isVehicleCanMeleeAttack(vehicleId, tile, targetTile, false))
@@ -3805,7 +3813,7 @@ std::vector<AttackAction> getMeleeAttackActions(int vehicleId, bool regardObstac
 			
 			// add action
 			
-			attackActions.push_back({tile, targetTile, hastyCoefficient});
+			attackActions.push_back({tile, targetTile, hastyCoefficient, remainingMovementPoints});
 			
 		}
 		
@@ -3818,8 +3826,9 @@ std::vector<AttackAction> getMeleeAttackActions(int vehicleId, bool regardObstac
 
 /**
 Searches for locations vehicle can artillery attack at.
+targetFilter, if given, limits the targets to its tiles.
 */
-std::vector<AttackAction> getArtilleryAttackActions(int vehicleId, bool regardObstacle, bool requireEnemy)
+std::vector<AttackAction> getArtilleryAttackActions(int vehicleId, bool regardObstacle, bool requireEnemy, robin_hood::unordered_flat_set<MAP const *> const *targetFilter)
 {
 	std::vector<AttackAction> attackActions;
 	
@@ -3854,9 +3863,12 @@ std::vector<AttackAction> getArtilleryAttackActions(int vehicleId, bool regardOb
 			if (requireEnemy && !aiData.hasEnemyStack(targetTile))
 				continue;
 			
+			if (targetFilter != nullptr && !targetFilter->contains(targetTile))
+				continue;
+			
 			// add action
 			
-			attackActions.push_back({tile, targetTile, 1.0});
+			attackActions.push_back({tile, targetTile, 1.0, remainingMovementPoints});
 			
 		}
 		
@@ -5391,53 +5403,49 @@ double getProportionalCoefficient(double minValue, double maxValue, double value
 	
 }
 
-int generatePad0FromVehicleId(int vehicleId)
-{
-	// shift pad_0 by 2 * MaxVehModNum to make sure it is distinct from any vehicleId
-	return 2 * conf.max_veh_num + vehicleId;
-}
-
-int getInitialVehicleIdByPad0(int pad0)
-{
-	return pad0 >= 2 * conf.max_veh_num ? pad0 - 2 * conf.max_veh_num : -1;
-}
-
 /*
-Populates pad0 -> vehicle maps using currently assigned pad0s.
+Populates pad0 -> vehicle map.
+pad_0 is the permanent vehicle identity (veh_assign_identity): AI code reads it and never writes it.
+Vehicles that were not given one at creation (saves from before the identity, engine created vehicles) get it here.
 */
-void populateVehiclePad0Map(bool initialize)
+void populateVehiclePad0Map()
 {
 	Profiling::start("- populateVehiclePad0Map");
-	
-	// assign pad0 values if requested
-	
-	if (initialize)
+
+	// assign missing identities
+
+	for (int vehicleId = 0; vehicleId < *VehCount; vehicleId++)
 	{
-		for (int vehicleId = 0; vehicleId < *VehCount; vehicleId++)
+		if (Vehs[vehicleId].pad_0 == 0)
 		{
-			Vehs[vehicleId].pad_0 = generatePad0FromVehicleId(vehicleId);
+			veh_assign_identity(vehicleId);
 		}
-		
+
 	}
-	
+
 	// populate map
-	
+
 	aiData.pad0VehicleIds.clear();
-	
+
 	for (int vehicleId = 0; vehicleId < *VehCount; vehicleId++)
 	{
 		VEH &vehicle = Vehs[vehicleId];
-		
-		if (vehicle.pad_0 == 0)
-			continue;
-		
-		aiData.pad0VehicleIds.emplace(vehicle.pad_0, vehicleId);
+
+		// a duplicate cannot be told from its twin: give it a new identity
+
+		if (!aiData.pad0VehicleIds.emplace(vehicle.pad_0, vehicleId).second)
+		{
+			debug("ERROR: duplicate vehicle identity %d, vehicle %d gets a new one\n", vehicle.pad_0, vehicleId);
+			veh_assign_identity(vehicleId);
+			aiData.pad0VehicleIds.emplace(vehicle.pad_0, vehicleId);
+		}
+
 		aiData.savedVehicles.at(vehicleId) = vehicle;
-		
+
 	}
-	
+
 	Profiling::stop("- populateVehiclePad0Map");
-	
+
 }
 
 /*
@@ -5558,7 +5566,7 @@ char const *getVehiclePad0LocationNameString(int vehicleId)
     (
 		buffers[i], sizeof(buffers[i]),
 		"{%4d} (%3d,%3d) %-32s"
-		, getInitialVehicleIdByPad0(vehicle.pad_0)
+		, vehicle.pad_0
 		, vehicle.x, vehicle.y
 		, vehicle.name()
 	);

@@ -509,6 +509,50 @@ void __cdecl veh_promote(int veh_id) {
     }
 }
 
+// [WTP]
+/*
+Gives the vehicle a permanent identity: a number kept in pad_0 that is unique among live vehicles.
+Vehicle ids shift when an earlier vehicle is killed, the identity does not. It is saved with the vehicle.
+Identities are above the range of vehicle ids, so an identity is never mistaken for a vehicle id.
+Numbers are issued in creation order, so the last vehicle in the array carries the latest one.
+A new game resumes after the latest number found in the array (the vehicle being assigned is not part of it).
+Numbers wrap around after the largest int16 and the ones still in use are skipped.
+The identity is set once and never changes. 0 means not assigned yet (veh_clear, saves from before the identity).
+*/
+void veh_assign_identity(int veh_id) {
+    static constexpr int MIN_IDENTITY = MaxVehModNum + 1;
+    static constexpr int MAX_IDENTITY = 0x7FFF;
+    static int lastIdentity = MIN_IDENTITY - 1;
+    static bool resumed = false;
+
+    if (!resumed) {
+        for (int id = veh_id - 1; id >= 0; id--) {
+            if (Vehs[id].pad_0 >= MIN_IDENTITY) {
+                lastIdentity = Vehs[id].pad_0;
+                break;
+            }
+        }
+        resumed = true;
+    }
+
+    int identity;
+    bool inUse;
+    do {
+        identity = (lastIdentity >= MAX_IDENTITY ? MIN_IDENTITY : lastIdentity + 1);
+        lastIdentity = identity;
+        inUse = false;
+        for (int id = 0; id < *VehCount; id++) {
+            if (id != veh_id && Vehs[id].pad_0 == identity) {
+                inUse = true;
+                break;
+            }
+        }
+    } while (inUse);
+
+    Vehs[veh_id].pad_0 = (int16_t)identity;
+}
+//
+
 /*
 Clear the specified unit (called by veh_init/veh_fake).
 */
@@ -518,7 +562,7 @@ void __cdecl veh_clear(int veh_id, int unit_id, int faction_id) {
     veh->y = -4;
     veh->state = 0;
     veh->flags = 0;
-    veh->pad_0 = 0;
+    veh->pad_0 = 0; // identity is assigned by veh_init: veh_fake does not need one
     veh->unit_id = (int16_t)unit_id;
     veh->faction_id = (uint8_t)faction_id;
     veh->year_end_lurking = 0;
@@ -568,6 +612,10 @@ int __cdecl veh_init(int unit_id, int faction_id, int x, int y) {
     }
     plr->units_active[unit_id]++;
     veh_clear(veh_id, unit_id, faction_id);
+    // [WTP]
+    // permanent vehicle identity
+    veh_assign_identity(veh_id);
+    //
 
     int base_id = base_find(x, y);
     if (Units[unit_id].plan == PLAN_ARTIFACT) {

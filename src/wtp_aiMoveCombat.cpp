@@ -56,6 +56,7 @@ void assignCombatVehicles()
 
 	std::vector<PodRequest> &podRequests = aiData.production.podRequests;
 	podRequests.clear();
+	aiData.production.attackRequests.clear();
 
 	double podGain = getGainBonus(conf.ai_production_pod_bonus);
 
@@ -122,6 +123,9 @@ void assignCombatVehicles()
 		// the tile to attack from and the task: melee or artillery attack
 		MAP const *attackPosition = nullptr;
 		TaskType attackTaskType = TT_MELEE_ATTACK;
+		// the vehicle can reach the attack position and attack from it this turn
+		// otherwise this is a multi turn approach to the target
+		bool exact = false;
 		// the value this attack is expected to deliver before the target is capped and the time discounted
 		double attackValue = 0.0;
 		// the expected loss of the attacker itself
@@ -162,7 +166,7 @@ void assignCombatVehicles()
 				if (travelTime == INF)
 					continue;
 
-				double travelTimeCoefficient = getExponentialCoefficient(conf.ai_base_threat_travel_time_scale, travelTime);
+				double travelTimeCoefficient = getExponentialCoefficient(conf.ai_base_threat_travel_time_scale, getTurnDiscountTime(travelTime));
 
 				TileInfo &tileInfo = aiData.getTileInfo(tile);
 
@@ -199,7 +203,7 @@ void assignCombatVehicles()
 				if (travelTime == INF)
 					continue;
 
-				double travelTimeCoefficient = getExponentialCoefficient(conf.ai_combat_travel_time_scale, travelTime);
+				double travelTimeCoefficient = getExponentialCoefficient(conf.ai_combat_travel_time_scale, getTurnDiscountTime(travelTime));
 
 				double gain = podRequest.gain * travelTimeCoefficient;
 
@@ -299,7 +303,7 @@ void assignCombatVehicles()
 
 			double repairPriority = repairInfo.full ? conf.ai_combat_priority_repair : conf.ai_combat_priority_repair_partial;
 			double totalTime = std::max(1.0, travelTime + static_cast<double>(repairInfo.time));
-			double timeCoefficient = getExponentialCoefficient(conf.ai_combat_travel_time_scale, totalTime);
+			double timeCoefficient = getExponentialCoefficient(conf.ai_combat_travel_time_scale, getTurnDiscountTime(totalTime));
 
 			double gain = getGainBonus(repairInfo.full ? fullRepairBonus : partRepairBonus) * timeCoefficient * repairPriority;
 
@@ -356,6 +360,13 @@ void assignCombatVehicles()
 
 	};
 
+	robin_hood::unordered_flat_set<MAP const *> attackTargetTiles;
+
+	for (AttackTarget const &attackTarget : aiData.attackTargets)
+	{
+		attackTargetTiles.insert(attackTarget.tile);
+	}
+
 	for (int vehicleId : aiData.combatVehicleIds)
 	{
 		VEH *vehicle = getVehicle(vehicleId);
@@ -367,15 +378,56 @@ void assignCombatVehicles()
 
 		MAP const *moveToDestination = getVehicleMoveToDestination(vehicleId);
 
-		auto addAttackOption = [&](AttackTarget &attackTarget, MapDoubleValue const &position, TaskType taskType, double attackValue, double attackLoss)
-		{
-			double travelTime = position.value;
+		// the attacks the vehicle can make this turn: the position with the most movement points left for every target
+		// a melee attack with less than a move left is hasty: it is weakened in proportion and valued so
 
-			CombatOption option = {vehicleId, nullptr, -1, nullptr, travelTime, getExponentialCoefficient(conf.ai_combat_travel_time_scale, travelTime), 0.0};
+		struct ExactPosition
+		{
+			MAP *tile = nullptr;
+			int remainingMovementPoints = -1;
+			double hastyCoefficient = 1.0;
+		};
+
+		robin_hood::unordered_flat_map<MAP const *, ExactPosition> exactMeleePositions;
+		robin_hood::unordered_flat_map<MAP const *, ExactPosition> exactArtilleryPositions;
+
+		for (AttackAction const &attackAction : getMeleeAttackActions(vehicleId, true, false, &attackTargetTiles))
+		{
+			ExactPosition &exactPosition = exactMeleePositions[attackAction.target];
+
+			if (attackAction.remainingMovementPoints > exactPosition.remainingMovementPoints)
+			{
+				exactPosition.tile = attackAction.destination;
+				exactPosition.remainingMovementPoints = attackAction.remainingMovementPoints;
+				exactPosition.hastyCoefficient = attackAction.hastyCoefficient;
+			}
+
+		}
+
+		for (AttackAction const &attackAction : getArtilleryAttackActions(vehicleId, true, true, &attackTargetTiles))
+		{
+			ExactPosition &exactPosition = exactArtilleryPositions[attackAction.target];
+
+			if (attackAction.remainingMovementPoints > exactPosition.remainingMovementPoints)
+			{
+				exactPosition.tile = attackAction.destination;
+				exactPosition.remainingMovementPoints = attackAction.remainingMovementPoints;
+			}
+
+		}
+
+		auto addAttackOption = [&](AttackTarget &attackTarget, MapDoubleValue const &position, TaskType taskType, double attackValue, double attackLoss, bool exact)
+		{
+			// the time to attack: an attack this turn is not discounted, a multi turn approach is
+			// the attack itself takes a full move after the arrival
+			double travelTime = exact ? 0.0 : position.value + static_cast<double>(Rules->move_rate_roads) / static_cast<double>(std::max(1, getVehicleMaxMoves(vehicleId)));
+
+			CombatOption option = {vehicleId, nullptr, -1, nullptr, travelTime, getExponentialCoefficient(conf.ai_combat_travel_time_scale, getTurnDiscountTime(travelTime)), 0.0};
 			option.committed = (moveToDestination == attackTarget.tile || moveToDestination == position.tile);
 			option.attackedTarget = &attackTarget;
 			option.attackPosition = position.tile;
 			option.attackTaskType = taskType;
+			option.exact = exact;
 			option.attackValue = attackValue;
 			option.attackLoss = attackLoss;
 			option.gain = getAttackOptionGain(option);
@@ -397,12 +449,20 @@ void assignCombatVehicles()
 				if (captureValue <= 0.0 || !attackTarget.isUnitCanCapture(unitId))
 					continue;
 
+				auto exactIterator = exactMeleePositions.find(attackTarget.tile);
+
+				if (exactIterator != exactMeleePositions.end())
+				{
+					addAttackOption(attackTarget, MapDoubleValue(exactIterator->second.tile, 0.0), TT_MELEE_ATTACK, captureValue, 0.0, true);
+					continue;
+				}
+
 				MapDoubleValue capturePosition = getVehicleMeleeAttackPosition(vehicleId, attackTarget.tile);
 
 				if (capturePosition.tile == nullptr || capturePosition.value == INF)
 					continue;
 
-				addAttackOption(attackTarget, capturePosition, TT_MELEE_ATTACK, captureValue, 0.0);
+				addAttackOption(attackTarget, capturePosition, TT_MELEE_ATTACK, captureValue, 0.0, false);
 
 				continue;
 
@@ -420,17 +480,60 @@ void assignCombatVehicles()
 
 			// attack positions
 
+			// a mode with an attack this turn is exact, otherwise it is a multi turn approach
+			// a target attackable this turn is not approached by the other mode
+
 			MapDoubleValue meleePosition(nullptr, INF);
 			MapDoubleValue artilleryPosition(nullptr, INF);
+			bool meleeExact = false;
+			bool artilleryExact = false;
+			double meleeHastyCoefficient = 1.0;
 
 			if (attackTarget.isUnitCanMeleeAttack(unitId))
 			{
-				meleePosition = getVehicleMeleeAttackPosition(vehicleId, attackTarget.tile);
+				auto exactIterator = exactMeleePositions.find(attackTarget.tile);
+
+				if (exactIterator != exactMeleePositions.end())
+				{
+					meleePosition = MapDoubleValue(exactIterator->second.tile, 0.0);
+					meleeExact = true;
+					meleeHastyCoefficient = exactIterator->second.hastyCoefficient;
+				}
+				else
+				{
+					meleePosition = getVehicleMeleeAttackPosition(vehicleId, attackTarget.tile);
+				}
+
 			}
 
 			if (attackTarget.isUnitCanArtilleryAttack(unitId))
 			{
-				artilleryPosition = getVehicleArtilleryAttackPosition(vehicleId, attackTarget.tile);
+				auto exactIterator = exactArtilleryPositions.find(attackTarget.tile);
+
+				if (exactIterator != exactArtilleryPositions.end())
+				{
+					artilleryPosition = MapDoubleValue(exactIterator->second.tile, 0.0);
+					artilleryExact = true;
+				}
+				else
+				{
+					artilleryPosition = getVehicleArtilleryAttackPosition(vehicleId, attackTarget.tile);
+				}
+
+			}
+
+			if (meleeExact || artilleryExact)
+			{
+				if (!meleeExact)
+				{
+					meleePosition = MapDoubleValue(nullptr, INF);
+				}
+
+				if (!artilleryExact)
+				{
+					artilleryPosition = MapDoubleValue(nullptr, INF);
+				}
+
 			}
 
 			if (meleePosition.tile == nullptr && artilleryPosition.tile == nullptr)
@@ -460,28 +563,30 @@ void assignCombatVehicles()
 				TaskType taskType;
 				CombatMode combatMode;
 				bool bombardment;
+				bool exact;
+				double hastyCoefficient;
 			};
 
 			std::vector<AttackMode> attackModes;
 
 			if (meleePosition.tile != nullptr)
 			{
-				attackModes.push_back({meleePosition, TT_MELEE_ATTACK, CM_MELEE, false});
+				attackModes.push_back({meleePosition, TT_MELEE_ATTACK, CM_MELEE, false, meleeExact, meleeHastyCoefficient});
 			}
 
 			if (artilleryPosition.tile != nullptr && stack->artillery)
 			{
-				attackModes.push_back({artilleryPosition, TT_ARTILLERY_ATTACK, CM_ARTILLERY_DUEL, false});
+				attackModes.push_back({artilleryPosition, TT_ARTILLERY_ATTACK, CM_ARTILLERY_DUEL, false, artilleryExact, 1.0});
 			}
 
 			if (artilleryPosition.tile != nullptr && !stack->artillery && stack->bombardment)
 			{
-				attackModes.push_back({artilleryPosition, TT_ARTILLERY_ATTACK, CM_BOMBARDMENT, true});
+				attackModes.push_back({artilleryPosition, TT_ARTILLERY_ATTACK, CM_BOMBARDMENT, true, artilleryExact, 1.0});
 			}
 
 			for (AttackMode &attackMode : attackModes)
 			{
-				double combatEffect = stack->getVehicleOffenseEffect(vehicleId, attackMode.combatMode);
+				double combatEffect = attackMode.hastyCoefficient * stack->getVehicleOffenseEffect(vehicleId, attackMode.combatMode);
 
 				// bombardment cannot kill by itself: its effect is scaled up for the purpose of valuation
 
@@ -505,7 +610,7 @@ void assignCombatVehicles()
 					(1.0 - winningProbability) * getVehicleDestructionGain(vehicleId)
 				;
 
-				addAttackOption(attackTarget, attackMode.position, attackMode.taskType, attackValue, attackLoss);
+				addAttackOption(attackTarget, attackMode.position, attackMode.taskType, attackValue, attackLoss, attackMode.exact);
 
 			}
 
@@ -558,9 +663,16 @@ void assignCombatVehicles()
 
 	robin_hood::unordered_flat_set<int> assignedVehicleIds;
 
-	// the vehicles assigned to an attack or a capture: the target tile and the priority of the primary task
+	// the vehicles assigned to an attack or a capture: the target tile, the priority of the primary task and whether it is an attack this turn
 
-	robin_hood::unordered_flat_map<int, std::pair<MAP const *, double>> attackPrimaries;
+	struct AttackPrimary
+	{
+		MAP const *target;
+		double priority;
+		bool exact;
+	};
+
+	robin_hood::unordered_flat_map<int, AttackPrimary> attackPrimaries;
 
 	while (true)
 	{
@@ -635,7 +747,7 @@ void assignCombatVehicles()
 
 		if (bestOption->attackedTarget != nullptr)
 		{
-			attackPrimaries[bestOption->vehicleId] = {bestOption->attackedTarget->tile, bestGain};
+			attackPrimaries[bestOption->vehicleId] = {bestOption->attackedTarget->tile, bestGain, bestOption->exact};
 		}
 
 		// the priority of the vehicle tasks is the gain of the assignment: the vehicles with the highest gain move first
@@ -714,28 +826,32 @@ void assignCombatVehicles()
 
 	}
 
-	// fallback attacks: the target of an attack or a capture may disappear during the faction turn
-	// the vehicle then falls to the other attacks it can make this turn: the best target of the stack first, no limit on their number
-	// the fallbacks are valued by their own gain, not capped by what the other attackers left, and rank below the primary task
+	// the other attacks of the vehicle and its approaches
+	// the heap of a vehicle with an attack primary also holds the other attacks it can make this turn and a few approaches to targets it cannot reach this turn
+	// the tasks are ordered by their own gain, valued uncapped by what the other attackers left
+	// there is no need to keep the attackers from piling up on one target: a target that is gone costs nothing, the task is dropped before the vehicle moves
+	// an approach does not end by itself: the tasks below it run only if its target disappears
+	// the approaches are as many as the targets: the number of the targets is limited by the target budget
 
 	if (!attackPrimaries.empty())
 	{
-		struct Fallback
+		struct Candidate
 		{
 			CombatOption const *option;
 			double gain;
 		};
 
-		robin_hood::unordered_flat_map<int, std::vector<Fallback>> fallbacks;
+		robin_hood::unordered_flat_map<int, std::vector<Candidate>> exactCandidates;
+		robin_hood::unordered_flat_map<int, std::vector<Candidate>> approachCandidates;
 
 		for (CombatOption const &option : options)
 		{
-			if (option.attackedTarget == nullptr || option.travelTime > 1.0)
+			if (option.attackedTarget == nullptr)
 				continue;
 
 			auto primaryIterator = attackPrimaries.find(option.vehicleId);
 
-			if (primaryIterator == attackPrimaries.end() || primaryIterator->second.first == option.attackedTarget->tile)
+			if (primaryIterator == attackPrimaries.end() || primaryIterator->second.target == option.attackedTarget->tile)
 				continue;
 
 			double gain = (option.attackValue - option.attackLoss) * option.travelTimeCoefficient;
@@ -743,19 +859,19 @@ void assignCombatVehicles()
 			if (gain <= 0.0)
 				continue;
 
-			std::vector<Fallback> &vehicleFallbacks = fallbacks[option.vehicleId];
+			std::vector<Candidate> &vehicleCandidates = (option.exact ? exactCandidates : approachCandidates)[option.vehicleId];
 
-			// one fallback per target: the best mode
+			// one task per target: the best mode
 
 			bool found = false;
 
-			for (Fallback &fallback : vehicleFallbacks)
+			for (Candidate &candidate : vehicleCandidates)
 			{
-				if (fallback.option->attackedTarget == option.attackedTarget)
+				if (candidate.option->attackedTarget == option.attackedTarget)
 				{
-					if (gain > fallback.gain)
+					if (gain > candidate.gain)
 					{
-						fallback = {&option, gain};
+						candidate = {&option, gain};
 					}
 					found = true;
 					break;
@@ -764,33 +880,54 @@ void assignCombatVehicles()
 
 			if (!found)
 			{
-				vehicleFallbacks.push_back({&option, gain});
+				vehicleCandidates.push_back({&option, gain});
 			}
 
 		}
 
-		for (auto &[vehicleId, vehicleFallbacks] : fallbacks)
+		for (auto &[vehicleId, candidates] : exactCandidates)
 		{
-			double primaryPriority = attackPrimaries.at(vehicleId).second;
-
-			double maxGain = 0.0;
-
-			for (Fallback const &fallback : vehicleFallbacks)
+			for (Candidate const &candidate : candidates)
 			{
-				maxGain = std::max(maxGain, fallback.gain);
-			}
-
-			for (Fallback const &fallback : vehicleFallbacks)
-			{
-				CombatOption const &option = *fallback.option;
+				CombatOption const &option = *candidate.option;
 
 				Task task(vehicleId, option.attackTaskType, option.attackPosition, option.attackedTarget->tile);
 				task.fallback = true;
-				task.priority = 0.5 * primaryPriority * fallback.gain / maxGain;
+				task.priority = candidate.gain;
 				setTask(task);
 
 			}
 
+		}
+
+		// the approaches: the position is reachable by the vehicle itself, so there is nothing to transit
+
+		for (auto &[vehicleId, candidates] : approachCandidates)
+		{
+			for (Candidate const &candidate : candidates)
+			{
+				CombatOption const &option = *candidate.option;
+
+				Task task(vehicleId, option.attackTaskType, option.attackPosition, option.attackedTarget->tile);
+				task.fallback = true;
+				task.priority = candidate.gain;
+				setTask(task);
+
+			}
+
+		}
+
+	}
+
+	// keep the attack targets not sufficiently attacked for the production: the value left after the assigned vehicles took their share
+
+	for (AttackTarget const &attackTarget : aiData.attackTargets)
+	{
+		double remainingTargetGain = remainingTargetGains.at(attackTarget.tile);
+
+		if (remainingTargetGain > 0.0)
+		{
+			aiData.production.attackRequests.push_back({attackTarget, remainingTargetGain});
 		}
 
 	}
@@ -811,12 +948,9 @@ void assignCombatVehicles()
 			}
 		}
 
-		for (AttackTarget const &attackTarget : aiData.attackTargets)
+		for (AttackRequest const &attackRequest : aiData.production.attackRequests)
 		{
-			if (attackTarget.isBase() && attackTarget.getStack() == nullptr && attackTarget.getCaptureGain() > 0.0 && remainingTargetGains.at(attackTarget.tile) > 0.0)
-			{
-				autoplay_journal_unfulfilled(aiFactionId, "capture", getX(attackTarget.tile), getY(attackTarget.tile), attackTarget.getCaptureGain());
-			}
+			autoplay_journal_unfulfilled(aiFactionId, attackRequest.target.getStack() == nullptr ? "capture" : "attack", getX(attackRequest.target.tile), getY(attackRequest.target.tile), attackRequest.gain);
 		}
 
 		for (PodRequest const &podRequest : podRequests)

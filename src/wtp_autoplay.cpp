@@ -728,7 +728,7 @@ F	turn faction name alive | social engineering (politics economics values future
 	| treaty bits toward factions 1-7 | units lost (all kinds)
 B	turn faction base name x y pop | building, mineral cost, minerals accumulated | nutrient/mineral/energy surplus | mineral intake
 	| drones talents specialists | facilities | nutrients accumulated | founding turn | eco damage
-V	turn faction vehicle name x y | order, waypoint x y, waypoint count | damage morale | home base | moves spent
+V	turn faction vehicle name x y | order, waypoint x y, waypoint count | damage morale | home base | moves spent | identity (pad_0)
 S	turn project base faction (a secret project got a builder base)
 P	turn x y (a supply pod on the tile)
 D	turn faction base name | item in the queue before the production strategy, its build time, development scale, overridden (0/1)
@@ -740,6 +740,11 @@ M	turn phase x y | altitude, rocky, moisture climate bits, owner, contour, items
 W	turn victim inflicter | HP of damage the engine applied, HP the fights were expected to cost, fights (summed from the start, faction 0 is the natives)
 H	turn faction | HP healed back (summed from the start)
 G	turn faction x y | base id (-1 for a field stack), defenders, enemy units counted by the budget, range from our bases | destroy gain, capture gain (written during the faction turn)
+A	turn faction type vehicle name x y | request x y | gain, travel time | identity (pad_0) (a vehicle assignment, written during the faction turn)
+K	turn faction identity name | kind (melee/fire) x y | target x y | result | defender identity, defender name
+	(an attack task execution; result: attack, fire, capture, or skip-weak/skip-copter-unsafe/skip-not-hostile/skip-empty,
+	or refused: the engine refused the melee attack without a move; skip-empty is written for the primary tasks only, not for the fallback ones)
+	The vehicle identity (pad_0) stays the same for the life of a vehicle and is the key across turns and kills: vehicle ids shift.
 */
 static FILE* journalFile = nullptr;
 
@@ -838,10 +843,10 @@ static void recordJournal()
 	for (int vehicleId = 0; vehicleId < *VehCount; vehicleId++)
 	{
 		VEH* vehicle = &Vehs[vehicleId];
-		fprintf(journalFile, "V\t%d\t%d\t%d\t%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\n",
+		fprintf(journalFile, "V\t%d\t%d\t%d\t%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\n",
 			turn, vehicle->faction_id, vehicleId, vehicle->name(), vehicle->x, vehicle->y,
 			vehicle->order, vehicle->waypoint_x[0], vehicle->waypoint_y[0], vehicle->waypoint_count,
-			vehicle->damage_taken, vehicle->morale, vehicle->home_base_id, vehicle->moves_spent);
+			vehicle->damage_taken, vehicle->morale, vehicle->home_base_id, vehicle->moves_spent, vehicle->pad_0);
 	}
 
 	// secret projects: reported when the builder base changes (a project is built once, it can change hands with the base)
@@ -961,8 +966,25 @@ void autoplay_journal_assignment(char const* type, int vehicleId, int requestX, 
 		return;
 
 	VEH* vehicle = &Vehs[vehicleId];
-	fprintf(journalFile, "A\t%d\t%d\t%s\t%d\t%s\t%d\t%d\t%d\t%d\t%.4f\t%.2f\n",
-		*CurrentTurn, vehicle->faction_id, type, vehicleId, vehicle->name(), vehicle->x, vehicle->y, requestX, requestY, gain, travelTime);
+	fprintf(journalFile, "A\t%d\t%d\t%s\t%d\t%s\t%d\t%d\t%d\t%d\t%.4f\t%.2f\t%d\n",
+		*CurrentTurn, vehicle->faction_id, type, vehicleId, vehicle->name(), vehicle->x, vehicle->y, requestX, requestY, gain, travelTime, vehicle->pad_0);
+}
+
+/*
+An attack task execution: the vehicle and what it did about its target.
+The vehicle and the defender are identified by pad_0 (the permanent vehicle identity), vehicle ids shift when a vehicle dies.
+The combat itself happens in the move that follows, its outcome shows in the vehicle rows.
+*/
+void autoplay_journal_attack(int vehicleId, char const* kind, char const* result, int targetX, int targetY, int defenderVehicleId)
+{
+	if (!journalFile)
+		return;
+
+	VEH* vehicle = &Vehs[vehicleId];
+	VEH* defender = (defenderVehicleId >= 0 ? &Vehs[defenderVehicleId] : nullptr);
+	fprintf(journalFile, "K\t%d\t%d\t%d\t%s\t%s\t%d\t%d\t%d\t%d\t%s\t%d\t%s\n",
+		*CurrentTurn, vehicle->faction_id, vehicle->pad_0, vehicle->name(), kind, vehicle->x, vehicle->y, targetX, targetY, result,
+		defender ? defender->pad_0 : 0, defender ? defender->name() : "-");
 }
 
 void autoplay_journal_target(int factionId, int x, int y, int baseId, int defenders, int units, int baseRange, double destroyGain, double captureGain)
@@ -1062,6 +1084,8 @@ void autoplay_after_load()
 	applyQuietPreferences();
 	recordStats("load");
 	writeJournalMap("start");
+	// the start vehicle rows carry identities even if the save has none
+	populateVehiclePad0Map();
 	recordJournal();
 }
 

@@ -65,6 +65,8 @@ struct AttackAction
 	MAP *destination;
 	MAP *target;
 	double hastyCoefficient;
+	// movement points left after reaching the destination
+	int remainingMovementPoints = 0;
 };
 
 /// land-unload transfer
@@ -232,7 +234,6 @@ public:
 	
 	double getAssailantCombattantContribution(Combattant &combattant);
 	double getProtectorCombattantContribution(Combattant &combattant);
-	double getAssailantUnitContribution(int factionId, int unitId);
 	double getProtectorUnitContribution(int factionId, int unitId);
 	double getAssailantContribution(int vehicleId);
 	double getProtectorContribution(int vehicleId);
@@ -523,11 +524,6 @@ struct BaseInfo
 	// [factionId][unitId]
 	robin_hood::unordered_flat_map<int, robin_hood::unordered_flat_map<int, double>> protectorUnitWeights;
 	
-	// combat data
-	
-	// range to closest player base
-	int closestPlayerBaseRange;
-	
 	// reset base
 	
 	void reset()
@@ -813,6 +809,14 @@ struct PodRequest
 	mutable bool assigned = false;
 };
 
+// attack target whose value is not covered by the vehicles assigned to it
+struct AttackRequest
+{
+	AttackTarget target;
+	// the value left
+	double gain;
+};
+
 struct Production
 {
 	robin_hood::unordered_flat_set<MAP *> unavailableBuildSites;
@@ -826,16 +830,15 @@ struct Production
 	
 	robin_hood::unordered_flat_map<int, double> basePoliceGains;
 	robin_hood::unordered_flat_map<int, double> baseProtectionGains;
-	robin_hood::unordered_flat_map<int, double> enemyBaseCaptureGains;
-	std::vector<EnemyStackInfo *> untargetedEnemyStackInfos;
+	// attack targets left not sufficiently attacked after the combat assignment
+	std::vector<AttackRequest> attackRequests;
 	
 	void clear()
 	{
 		unavailableBuildSites.clear();
 		basePoliceGains.clear();
 		baseProtectionGains.clear();
-		enemyBaseCaptureGains.clear();
-		untargetedEnemyStackInfos.clear();
+		attackRequests.clear();
 	}
 	
 };
@@ -891,6 +894,7 @@ struct Data
 	std::vector<MAP *> monoliths;
 	std::vector<MAP *> pods;
 	
+	// pad_0 is the permanent vehicle identity: unique among live vehicles, set at creation, never changed by AI code
 	// pad_0 to vehicleId mapping
 	// [pad0] = vehicleId
 	robin_hood::unordered_flat_map<int, int> pad0VehicleIds;
@@ -1098,6 +1102,8 @@ bool compareIdDoubleValueDescending( IdDoubleValue &a,  IdDoubleValue &b);
 bool isOffensiveUnit(int unitId, int factionId);
 bool isOffensiveVehicle(int vehicleId);
 double getExponentialCoefficient(double scale, double value);
+// the time to discount by: whatever happens within the first turn is not discounted, the second turn is discounted by one turn, etc
+double getTurnDiscountTime(double time);
 double getStatisticalBaseSize(double age);
 double getBaseEstimatedSize(double currentSize, double currentAge, double futureAge);
 double getBaseStatisticalWorkerCount(double age);
@@ -1127,8 +1133,8 @@ std::vector<MoveAction> getMoveActions(MovementType movementType, MAP *origin, i
 std::vector<MoveAction> getVehicleMoveActions(int vehicleId, bool regardObstacle);
 robin_hood::unordered_flat_map<MAP *, double> getPotentialMeleeAttackTargets(int vehicleId);
 robin_hood::unordered_flat_map<MAP *, double> getPotentialArtilleryAttackTargets(int vehicleId);
-std::vector<AttackAction> getMeleeAttackActions(int vehicleId, bool regardObstacle, bool requireEnemy);
-std::vector<AttackAction> getArtilleryAttackActions(int vehicleId, bool regardObstacle, bool requireEnemy);
+std::vector<AttackAction> getMeleeAttackActions(int vehicleId, bool regardObstacle, bool requireEnemy, robin_hood::unordered_flat_set<MAP const *> const *targetFilter = nullptr);
+std::vector<AttackAction> getArtilleryAttackActions(int vehicleId, bool regardObstacle, bool requireEnemy, robin_hood::unordered_flat_set<MAP const *> const *targetFilter = nullptr);
 robin_hood::unordered_flat_map<int, double> getMeleeAttackLocations(int vehicleId);
 robin_hood::unordered_flat_set<int> getArtilleryAttackLocations(int vehicleId);
 void disbandOrversupportedVehicles(int factionId);
@@ -1182,9 +1188,7 @@ double getSensorDefenseMultiplier(int factionId, MAP const *tile);
 int getBaseRequiredPolicePower(int baseId);
 double getUnitDestructionGain(int unitId);
 double getProportionalCoefficient(double minValue, double maxValue, double value);
-int generatePad0FromVehicleId(int vehicleId);
-int getInitialVehicleIdByPad0(int pad0);
-void populateVehiclePad0Map(bool initialize = false);
+void populateVehiclePad0Map();
 double getCombatGain(int attackerVehicleId, int defenderVehicleId, EngagementMode engagementMode, MAP const *attackerTile, MAP const *defenderTile, double attackerHealth, double defenderHealth);
 char const *getVehiclePad0LocationNameString(int vehicleId);
 double getCNDProbability(double value);

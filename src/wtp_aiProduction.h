@@ -14,7 +14,6 @@ const int BASE_FUTURE_SPAN = 100;
 const double PSYCH_MULTIPLIER_RESOURCE_GROWTH_INCREASE = 0.25;
 double const MIN_COMBAT_DEMAND_SUPERIORITY = 2.0;
 double const MAX_COMBAT_DEMAND_SUPERIORITY = 3.0;
-int const TARGET_ENEMY_BASE_RANGE = 5;
 
 struct BaseProductionInfo
 {
@@ -99,8 +98,7 @@ void evaluateConvoyUnits();
 void evaluatePodPoppingUnits();
 void evaluateBaseDefenseUnits();
 void evaluateBunkerDefenseUnits();
-void evaluateTerritoryProtectionUnits();
-void evaluateEnemyBaseAssaultUnits();
+void evaluateAttackUnits();
 void evaluateSeaTransport();
 int findScoutUnit(int triad);
 bool canBaseProduceColony(int baseId);

@@ -1576,12 +1576,21 @@ int opt_handle_error(const char* section, const char* name) {
     static bool unknown_option = false;
     char msg[1024] = {};
     if (!unknown_option) {
+        // [WTP]
+        // compact message: a long option name did not fit the dialog
+        /*
         snprintf(msg, sizeof(msg),
             "Unknown configuration option detected in thinker.ini.\n"
             "Game might not work as intended.\n"
             "Header: %s\n"
             "Option: %s\n",
             section, name);
+        */
+        snprintf(msg, sizeof(msg),
+            "Unknown thinker.ini option under [%s]:\n"
+            "%s",
+            section, name);
+        //
         MessageBoxA(0, msg, MOD_VERSION, MB_OK | MB_ICONWARNING);
     }
     unknown_option = true;

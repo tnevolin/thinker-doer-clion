@@ -1087,8 +1087,7 @@ void suggestBaseProduction()
 	evaluatePodPoppingUnits();
 	evaluateBaseDefenseUnits();
 	evaluateBunkerDefenseUnits();
-	evaluateTerritoryProtectionUnits();
-	evaluateEnemyBaseAssaultUnits();
+	evaluateAttackUnits();
 	
 	// evaluate transport
 	// should be after unit evaluations to substitute transport as needed
@@ -1905,7 +1904,7 @@ void evaluateDefensiveProbeUnits()
 				continue;
 			
 			double travelTime = getUnitApproachTime(aiFactionId, unitId, baseTile, targetBaseTile);
-			double travelTimeCoefficient = getExponentialCoefficient(conf.ai_base_threat_travel_time_scale, travelTime);
+			double travelTimeCoefficient = getExponentialCoefficient(conf.ai_base_threat_travel_time_scale, getTurnDiscountTime(travelTime));
 			
 			// probe
 			
@@ -2087,7 +2086,7 @@ void evaluateOffensiveProbeUnits()
 
 	// priority
 
-	double travelTimeCoefficient = getExponentialCoefficient(conf.ai_combat_travel_time_scale, bestTravelTime);
+	double travelTimeCoefficient = getExponentialCoefficient(conf.ai_combat_travel_time_scale, getTurnDiscountTime(bestTravelTime));
 
 	double gain = conf.ai_production_offensive_probe_gain * aiData.factionInfos.at(aiFactionId).averageBaseGain * shortage * travelTimeCoefficient;
 	double priority = getItemPriority(bestUnitId, gain);
@@ -3015,7 +3014,7 @@ void evaluateBaseDefenseUnits()
 			DefendData &targetDefendData = targetDefendDataIterator->second;
 			
 			double travelTime = getUnitApproachTime(aiFactionId, unitId, baseTile, targetBaseTile);
-			double travelTimeCoefficient = getExponentialCoefficient(conf.ai_base_threat_travel_time_scale, travelTime);
+			double travelTimeCoefficient = getExponentialCoefficient(conf.ai_base_threat_travel_time_scale, getTurnDiscountTime(travelTime));
 			
 			// police
 			
@@ -3144,7 +3143,7 @@ void evaluateBunkerDefenseUnits()
 			double travelTime = getUnitApproachTime(aiFactionId, unitId, baseTile, targetBunkerTile);
 			if (travelTime == INF)
 				continue;
-			double travelTimeCoefficient = getExponentialCoefficient(conf.ai_base_threat_travel_time_scale, travelTime);
+			double travelTimeCoefficient = getExponentialCoefficient(conf.ai_base_threat_travel_time_scale, getTurnDiscountTime(travelTime));
 			
 			// protection
 
@@ -3233,59 +3232,27 @@ void evaluateBunkerDefenseUnits()
 	
 }
 
-void evaluateTerritoryProtectionUnits()
+/*
+Units to attack the targets that the available vehicles do not cover.
+A unit is valued as a vehicle in the combat assignment: the value of its attack on the target (capped by the value left)
+less its expected loss, discounted by the time it takes to get to the target from the base.
+*/
+void evaluateAttackUnits()
 {
-	Profiling::start("evaluateTerritoryProtectionUnits", "suggestBaseProduction");
-	
+	Profiling::start("evaluateAttackUnits", "suggestBaseProduction");
+
+	debug("evaluateAttackUnits\n");
+
 	ProductionDemand &productionDemand = *currentBaseProductionDemand;
 	int baseId = productionDemand.baseId;
 	MAP *baseTile = getBaseMapTile(baseId);
-	
-	debug("evaluateTerritoryProtectionUnits\n");
 
-	// targets: untargeted enemy stacks that still need attackers
-
-	if constexpr (DEBUG)
-	{
-		int hostileCount = 0;
-		int sufficientCount = 0;
-		for (EnemyStackInfo *enemyStackInfo : aiData.production.untargetedEnemyStackInfos)
-		{
-			if (!enemyStackInfo->hostile)
-				continue;
-			hostileCount++;
-			if (enemyStackInfo->isSufficient(false))
-				sufficientCount++;
-		}
-		debug
-		(
-			"\tuntargeted enemy stacks=%d hostile=%d sufficient=%d (only hostile sufficient stacks are evaluated)\n"
-			, (int)aiData.production.untargetedEnemyStackInfos.size()
-			, hostileCount
-			, sufficientCount
-		);
-	}
-
-	// scan combat units for protection
-
-	std::string skippedUnitNames;
+	debug("\tattack requests=%d\n", (int)aiData.production.attackRequests.size());
 
 	for (int unitId : aiData.combatUnitIds)
 	{
 		UNIT *unit = getUnit(unitId);
-//		int offenseValue = unit->offense_value();
-//		int defenseValue = unit->defense_value();
-		
-//		// best weapon and armor or psi
-//		
-//		if (!((offenseValue < 0 || offenseValue >= aiFactionInfo->maxConOffenseValue) && (defenseValue < 0 || defenseValue >= std::min(aiFactionInfo->maxConOffenseValue, aiFactionInfo->maxConDefenseValue))))
-//			continue;
-//		
-//		// fastest conventional chassis
-//		
-//		if (offenseValue > 0 && unit->chassis_id != aiFactionInfo->fastestTriadChassisIds.at(unit->triad()))
-//			continue;
-//		
+
 		// exclude those base cannot produce
 
 		if (!isBaseCanBuildUnit(baseId, unitId))
@@ -3296,390 +3263,213 @@ void evaluateTerritoryProtectionUnits()
 		double unitPriorityCoefficient = getUnitPriorityCoefficient(baseId, unitId);
 
 		if (unitPriorityCoefficient <= 0.0)
-		{
-			skippedUnitNames += std::string(" ") + unit->name + "(support)";
 			continue;
-		}
 
-		// seek for best unsatisfied target stack gain
+		// the attack takes a full move after the arrival
 
-		double bestGain = 0.0;
-		int stackCount = 0;
-		int evaluatedStackCount = 0;
+		int unitMoveRate = std::max(1, getUnitMoveRate(aiFactionId, unitId));
+		double attackTime = static_cast<double>(Rules->move_rate_roads) / static_cast<double>(unitMoveRate);
 
-		for (EnemyStackInfo *enemyStackInfo : aiData.production.untargetedEnemyStackInfos)
+		// seek for the best request
+
+		double bestAttackGain = 0.0;
+
+		for (AttackRequest const &attackRequest : aiData.production.attackRequests)
 		{
-			stackCount++;
+			AttackTarget const &attackTarget = attackRequest.target;
+			EnemyStackInfo *stack = attackTarget.getStack();
 
-			// enemy
+			// the value of an attack and its loss with the travel time of the unit from the base
 
-			if (!enemyStackInfo->hostile)
-				continue;
+			double bestRequestGain = 0.0;
 
-			// not sufficiently targeted
-
-			if (!enemyStackInfo->isSufficient(false))
-				continue;
-			
-			// ship and artillery do not attack tower
-			
-			if (isArtilleryUnit(unitId) && enemyStackInfo->alienFungalTower)
-				continue;
-			
-			// get attack position
-			
-			MapDoubleValue position(nullptr, INF);
-			bool direct = true;
-
-			if (position.tile == nullptr && enemyStackInfo->isUnitCanMeleeAttackStack(unitId))
+			auto addAttackGain = [&](MapDoubleValue const &position, double attackValue, double attackLoss)
 			{
-				position = getMeleeAttackPosition(unitId, baseTile, enemyStackInfo->tile);
-				direct = true;
-			}
-			if (position.tile == nullptr && enemyStackInfo->isUnitCanArtilleryAttackStack(unitId))
+				double travelTime = position.value + attackTime;
+				double travelTimeCoefficient = getExponentialCoefficient(conf.ai_combat_travel_time_scale, getTurnDiscountTime(travelTime));
+				double attackGain = (std::min(attackValue, attackRequest.gain) - attackLoss) * travelTimeCoefficient;
+
+				bestRequestGain = std::max(bestRequestGain, attackGain);
+
+			};
+
+			// an empty base: the unit that can capture it does so for the whole value left
+
+			if (stack == nullptr)
 			{
-				position = getArtilleryAttackPosition(unitId, baseTile, enemyStackInfo->tile);
-				direct = enemyStackInfo->artillery;
-			}
-			
-			if (position.tile == nullptr)
-				continue;
+				if (!attackTarget.isUnitCanCapture(unitId))
+					continue;
 
-			evaluatedStackCount++;
+				MapDoubleValue capturePosition = getMeleeAttackPosition(unitId, baseTile, attackTarget.tile);
 
-			// travel time
+				if (capturePosition.tile == nullptr || capturePosition.value == INF)
+					continue;
 
-			double travelTime = position.value;
-//			double travelTimeCoefficient = getExponentialCoefficient(conf.ai_combat_travel_time_scale, travelTime);
-			
-			// gain
-			
-			double combatEffect;
-			double combatValue;
+				addAttackGain(capturePosition, attackRequest.gain, 0.0);
 
-			if (direct)
-			{
-				combatEffect = enemyStackInfo->getUnitDirectEffect(unitId);
-				double winningProbability = getWinningProbability(combatEffect);
-				double defenderDestructionGain = winningProbability * enemyStackInfo->destructionGain;
-				double attackerDestructionGain = (1.0 - winningProbability) * aiData.unitDestructionGains.at(unitId);
-				combatValue = defenderDestructionGain - attackerDestructionGain;
 			}
 			else
 			{
-				combatEffect = enemyStackInfo->getUnitBombardmentEffect(unitId);
-				double defenderDestructionGain = combatEffect * enemyStackInfo->destructionGain;
-				double attackerDestructionGain = 0.0;
-				combatValue = defenderDestructionGain - attackerDestructionGain;
+				// do not attack alien sea vehicles far from bases
+
+				if (stack->alien && is_ocean(stack->tile) && stack->baseRange > 3)
+					continue;
+
+				// land artillery and ships do not attack fungal towers
+
+				if (stack->alienFungalTower && (isLandArtilleryUnit(unitId) || unit->triad() == TRIAD_SEA))
+					continue;
+
+				// attack positions
+
+				MapDoubleValue meleePosition(nullptr, INF);
+				MapDoubleValue artilleryPosition(nullptr, INF);
+
+				if (attackTarget.isUnitCanMeleeAttack(unitId))
+				{
+					meleePosition = getMeleeAttackPosition(unitId, baseTile, attackTarget.tile);
+				}
+
+				if (attackTarget.isUnitCanArtilleryAttack(unitId))
+				{
+					artilleryPosition = getArtilleryAttackPosition(unitId, baseTile, attackTarget.tile);
+				}
+
+				if (meleePosition.tile == nullptr && artilleryPosition.tile == nullptr)
+					continue;
+
+				// worth chasing: a base or bunker, own territory, within a turn, or the unit is faster than the stack
+
+				if
+				(
+					!stack->tileBaseOrBunker
+					&&
+					stack->tile->owner != aiFactionId
+					&&
+					meleePosition.value > 1.0
+					&&
+					artilleryPosition.value > 1.0
+					&&
+					getUnitSpeed(aiFactionId, unitId) <= stack->lowestSpeed
+				)
+					continue;
+
+				// the modes
+
+				struct AttackMode
+				{
+					MapDoubleValue position;
+					CombatMode combatMode;
+					bool bombardment;
+				};
+
+				std::vector<AttackMode> attackModes;
+
+				if (meleePosition.tile != nullptr)
+				{
+					attackModes.push_back({meleePosition, CM_MELEE, false});
+				}
+
+				if (artilleryPosition.tile != nullptr && stack->artillery)
+				{
+					attackModes.push_back({artilleryPosition, CM_ARTILLERY_DUEL, false});
+				}
+
+				if (artilleryPosition.tile != nullptr && !stack->artillery && stack->bombardment)
+				{
+					attackModes.push_back({artilleryPosition, CM_BOMBARDMENT, true});
+				}
+
+				for (AttackMode const &attackMode : attackModes)
+				{
+					double combatEffect = stack->getUnitOffenseEffect(unitId, attackMode.combatMode);
+
+					// bombardment cannot kill by itself: its effect is scaled up for the purpose of valuation
+
+					if (attackMode.bombardment)
+					{
+						combatEffect = 1.0 + 4.0 * combatEffect;
+					}
+
+					// the value of one kill: the average destroy value of the stack and the share of the base capture value
+
+					double baseShare = conf.ai_combat_attack_priority_base * std::max(0.0, attackTarget.getCaptureGain()) / static_cast<double>(stack->vehiclePad0s.size());
+					double winningProbability = getWinningProbability(combatEffect);
+					double attackValue = (stack->destructionGain + baseShare) * winningProbability;
+
+					// the attacker risks itself in melee and artillery duel, but not in bombardment
+					// a missile is destroyed by the attack whatever the outcome
+
+					double attackLoss =
+						attackMode.bombardment ? 0.0 :
+						unit->is_missile() ? getUnitDestructionGain(unitId) :
+						(1.0 - winningProbability) * getUnitDestructionGain(unitId)
+					;
+
+					addAttackGain(attackMode.position, attackValue, attackLoss);
+
+				}
+
 			}
 
-			double attackGain = getGainDelay(getGainBonus(combatValue), travelTime);
-			
-			double upkeep = getResourceScore(-getUnitSupport(unitId), 0);
-			double upkeepGain = getGainIncome(upkeep);
-			
-			double gain =
-				+ attackGain
-				+ upkeepGain
-			;
-			
-			bestGain = std::max(bestGain, gain);
-			
-			debug
-			(
-				"\t\t%-32s"
-				" -> %s"
-				" travelTime=%7.2f"
-				" combatEffect=%5.2f"
-				" attackGain=%5.2f"
-				" upkeepGain=%5.2f"
-				" gain=%7.2f"
-				"\n"
-				, unit->name
-				, getLocationString(enemyStackInfo->tile)
-				, travelTime
-				, combatEffect
-				, attackGain
-				, upkeepGain
-				, gain
-			);
-			
+			bestAttackGain = std::max(bestAttackGain, bestRequestGain);
+
 		}
-		
+
+		// there is something to attack
+
+		if (bestAttackGain <= 0.0)
+			continue;
+
+		// upkeep
+
+		double upkeepGain = getGainIncome(getResourceScore(-getBaseNextUnitSupport(baseId, unitId), 0.0));
+
+		// combined
+
+		double gain =
+			+ bestAttackGain
+			+ upkeepGain
+		;
+
 		// priority
-		
-		double rawPriority = getItemPriority(unitId, bestGain);
+
+		double rawPriority = getItemPriority(unitId, gain);
 		double priority =
-			conf.ai_production_base_protection_priority
+			conf.ai_production_combat_priority
 			* unitPriorityCoefficient
 			* rawPriority
 		;
-		
+
 		// add production
-		
-		productionDemand.addItemPriority(unitId, priority);
-		
-		debug
-		(
-			"\t%-32s"
-			" priority=%5.2f   |"
-			" cost=%3d"
-			" unitPriorityCoefficient=%5.2f"
-			" stacks=%d evaluatedStacks=%d"
-			" bestGain=%5.2f"
-			" rawPriority=%5.2f"
-			"\n"
-			, Units[unitId].name
-			, priority
-			, getBaseItemCost(baseId, unitId)
-			, unitPriorityCoefficient
-			, stackCount, evaluatedStackCount
-			, bestGain
-			, rawPriority
-		);
 
-	}
-
-	if (!skippedUnitNames.empty())
-	{
-		debug("\tskipped, no support room:%s\n", skippedUnitNames.c_str());
-	}
-
-	Profiling::stop("evaluateTerritoryProtectionUnits");
-	
-}
-
-void evaluateEnemyBaseAssaultUnits()
-{
-	Profiling::start("evaluateEnemyBaseAssaultUnits", "suggestBaseProduction");
-	
-	ProductionDemand &productionDemand = *currentBaseProductionDemand;
-	int baseId = productionDemand.baseId;
-	MAP *baseTile = getBaseMapTile(baseId);
-	
-	debug("evaluateEnemyBaseAssaultUnits\n");
-
-	// targets: enemy bases with an enemy stack on them
-
-	if constexpr (DEBUG)
-	{
-		int enemyBaseCount = 0;
-		for (int enemyBaseId = 0; enemyBaseId < *BaseCount; enemyBaseId++)
-		{
-			if (!isFriendly(aiFactionId, getBase(enemyBaseId)->faction_id) && aiData.isEnemyStackAt(getBaseMapTile(enemyBaseId)))
-				enemyBaseCount++;
-		}
-		debug("\tenemy bases with enemy stack=%d maxConOffenseValue=%d maxConDefenseValue=%d\n", enemyBaseCount, aiFactionInfo->maxConOffenseValue, aiFactionInfo->maxConDefenseValue);
-	}
-
-	// scan combat units
-
-	std::string notBestUnitNames;
-	std::string noSupportUnitNames;
-
-	for (int unitId : aiData.combatUnitIds)
-	{
-		UNIT *unit = getUnit(unitId);
-		int offenseValue = unit->offense_value();
-		int defenseValue = unit->defense_value();
-
-		// exclude those base cannot produce
-
-		if (!isBaseCanBuildUnit(baseId, unitId))
-			continue;
-
-		// best weapon and armor or psi
-
-		if (!((offenseValue < 0 || offenseValue >= aiFactionInfo->maxConOffenseValue) && (defenseValue < 0 || defenseValue >= std::min(aiFactionInfo->maxConOffenseValue, aiFactionInfo->maxConDefenseValue))))
-		{
-			notBestUnitNames += std::string(" ") + unit->name + "(" + std::to_string(offenseValue) + "/" + std::to_string(defenseValue) + ")";
-			continue;
-		}
-
-		// unit priority
-
-		double unitPriorityCoefficient = getUnitPriorityCoefficient(baseId, unitId);
-
-		if (unitPriorityCoefficient <= 0.0)
-		{
-			noSupportUnitNames += std::string(" ") + unit->name;
-			continue;
-		}
-
-		debug("\t%-32s cost=%3d unitPriorityCoefficient=%5.2f\n", unit->name, getBaseItemCost(baseId, unitId), unitPriorityCoefficient);
-
-		int targetCount = 0;
-		int noTravelCount = 0;
-		int noContributionCount = 0;
-
-		// iterate potential enemy bases
-		
-		double bestGain = 0.0;
-		
-		for (int enemyBaseId = 0; enemyBaseId < *BaseCount; enemyBaseId++)
-		{
-			BASE *enemyBase = getBase(enemyBaseId);
-			MAP *enemyBaseTile = getBaseMapTile(enemyBaseId);
-			BaseInfo &enemyBaseInfo = aiData.getBaseInfo(enemyBaseId);
-			
-			// enemy base stack
-			
-			if (!aiData.isEnemyStackAt(enemyBaseTile))
-				continue;
-
-			// exclude player base or friendly base
-			
-			if (isFriendly(aiFactionId, enemyBase->faction_id))
-				continue;
-			
-			targetCount++;
-
-			// travel time
-
-			double travelTime = getUnitApproachTime(aiFactionId, unitId, baseTile, enemyBaseTile);
-
-			if (travelTime == INF)
-			{
-				noTravelCount++;
-				continue;
-			}
-
-			// proportional base capture value
-
-			double unitContribution = enemyBaseInfo.combatData.getAssailantUnitContribution(aiFactionId, unitId);
-
-			if (unitContribution <= 0.0)
-			{
-				noContributionCount++;
-				continue;
-			}
-			
-			double unitEnemyBaseCaptureGain  = enemyBaseInfo.captureGain * unitContribution;
-			double incomeGain = getGainDelay(unitEnemyBaseCaptureGain, travelTime);
-			
-			// range coefficient
-			
-			double rangeCoefficient = enemyBaseInfo.closestPlayerBaseRange <= TARGET_ENEMY_BASE_RANGE ? 1.0 : static_cast<double>(TARGET_ENEMY_BASE_RANGE) / static_cast<double>(enemyBaseInfo.closestPlayerBaseRange);
-			double captureGain = rangeCoefficient * incomeGain;
-			
-			// upkeep gain
-			
-			double upkeepGain = getGainTimeInterval(getGainIncome(getResourceScore(-getUnitSupport(unitId), 0)), 0.0, travelTime);
-			
-			// combined gain
-			
-			double gain =
-				+ captureGain
-				+ upkeepGain
-			;
-			
-			bestGain = std::max(bestGain, gain);
-
-			debug
-			(
-				"\t\t-> %-25s"
-				" travelTime=%7.2f"
-				" unitContribution=%5.2f"
-				" baseCaptureGain=%7.2f"
-				" incomeGain=%7.2f"
-				" closestPlayerBaseRange=%2d"
-				" rangeCoefficient=%5.2f"
-				" captureGain=%7.2f"
-				" upkeepGain=%5.2f"
-				" gain=%7.2f"
-				"\n"
-				, enemyBase->name
-				, travelTime
-				, unitContribution
-				, enemyBaseInfo.captureGain
-				, incomeGain
-				, enemyBaseInfo.closestPlayerBaseRange
-				, rangeCoefficient
-				, captureGain
-				, upkeepGain
-				, gain
-			);
-
-//			debug
-//			(
-//				"\t\t%-25s"
-//				" travelTime=%7.2f"
-//				" assaultEffect=%5.2f"
-//				" productionRatio=%5.2f"
-//				" costRatio=%5.2f"
-//				" adjustedEffect=%5.2f"
-//				" adjustedSuperiority=%5.2f"
-//				" enemyBaseCaptureGain=%5.2f"
-//				" adjustedEnemyBaseCaptureGain=%5.2f"
-//				" incomeGain=%5.2f"
-//				" closestPlayerBaseRange=%2d"
-//				" rangeCoefficient=%5.2f"
-//				" captureGain=%5.2f"
-//				" upkeepGain=%5.2f"
-//				" gain=%5.2f"
-//				"\n"
-//				, enemyBase->name
-//				, travelTime
-//				, assaultEffect
-//				, productionRatio
-//				, costRatio
-//				, adjustedEffect
-//				, adjustedSuperiority
-//				, enemyBaseCaptureGain
-//				, adjustedEnemyBaseCaptureGain
-//				, incomeGain
-//				, enemyBaseInfo.closestPlayerBaseRange
-//				, rangeCoefficient
-//				, captureGain
-//				, upkeepGain
-//				, gain
-//			);
-			
-		}
-		
-		// priority
-		
-		double rawPriority = getItemPriority(unitId, bestGain);
-		double priority =
-			unitPriorityCoefficient
-			* rawPriority
-		;
-		
-		// add production
-		
 		productionDemand.addItemPriority(unitId, priority);
 
 		debug
 		(
 			"\t%-32s"
 			" priority=%5.2f   |"
+			" conf.ai_production_combat_priority=%5.2f"
 			" unitPriorityCoefficient=%5.2f"
-			" targets=%d noTravel=%d noContribution=%d"
-			" bestGain=%5.2f"
+			" attackGain=%5.2f"
+			" upkeepGain=%5.2f"
+			" gain=%5.2f"
 			" rawPriority=%5.2f"
 			"\n"
 			, Units[unitId].name
 			, priority
+			, conf.ai_production_combat_priority
 			, unitPriorityCoefficient
-			, targetCount, noTravelCount, noContributionCount
-			, bestGain
+			, bestAttackGain
+			, upkeepGain
+			, gain
 			, rawPriority
 		);
 
 	}
 
-	if (!notBestUnitNames.empty())
-	{
-		debug("\tnot best weapon/armor (offense/defense), not evaluated:%s\n", notBestUnitNames.c_str());
-	}
+	Profiling::stop("evaluateAttackUnits");
 
-	if (!noSupportUnitNames.empty())
-	{
-		debug("\tskipped, no support room:%s\n", noSupportUnitNames.c_str());
-	}
-
-	Profiling::stop("evaluateEnemyBaseAssaultUnits");
-	
 }
 
 void evaluateSeaTransport()

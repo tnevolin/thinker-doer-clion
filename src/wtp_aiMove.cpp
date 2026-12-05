@@ -176,6 +176,10 @@ int enemyMoveVehicle(int vehicleId)
 
 	VEH *vehicle = getVehicle(vehicleId);
 
+	// a melee attack refused by the engine is dropped
+
+	checkRefusedMeleeAttack(vehicleId);
+
 	// fall over to default if vehicle did not move since last iteration
 	
 	if (vehicle->order == ORDER_MOVE_TO && vehicleId == lastEnemyMoveVehicleId && vehicle->x == lastEnemyMoveVehicleX && vehicle->y == lastEnemyMoveVehicleY)

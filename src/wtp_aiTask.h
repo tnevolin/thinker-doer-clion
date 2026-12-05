@@ -96,6 +96,7 @@ struct Task
 
 TaskHeap &getTaskHeap(int  vehicleId);
 void setTask(Task task);
+void checkRefusedMeleeAttack(int vehicleId);
 bool hasTask(int vehicleId);
 // the vehicle was given a task this turn, even if it has completed it
 bool hasBeenTasked(int vehicleId);

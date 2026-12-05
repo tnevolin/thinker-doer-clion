@@ -6,6 +6,7 @@
 #include "wtp_aiMove.h"
 #include "wtp_aiMoveCombat.h"
 #include "wtp_aiRoute.h"
+#include "wtp_autoplay.h"
 
 static char const *taskTypeNames[]
 {
@@ -254,7 +255,7 @@ char *Task::toString()
 			buffers[i],
 			sizeof(buffers[i]),
 			"{%4d} (%3d,%3d) %-32s %-4s -> %s/%s"
-			, getInitialVehicleIdByPad0(vehiclePad0), vehicle.x, vehicle.y, vehicle.name()
+			, vehiclePad0, vehicle.x, vehicle.y, vehicle.name()
 			, typeName()
 			, getLocationString(destination)
 			, getLocationString(attackTarget)
@@ -264,6 +265,8 @@ char *Task::toString()
     return buffers[i];
     
 }
+
+static char const *getAttackSkipResult(int vehicleId, MAP *target);
 
 int Task::execute()
 {
@@ -289,6 +292,26 @@ int Task::execute(int vehicleId)
 
 	VEH *vehicle = getVehicle(vehicleId);
 	MAP *vehicleTile = getVehicleMapTile(vehicleId);
+
+	// an attack on a target that is gone is dropped before the vehicle moves: its moves are left to the other tasks
+
+	if ((type == TT_MELEE_ATTACK || type == TT_ARTILLERY_ATTACK) && attackTarget != nullptr && destination != nullptr && vehicleTile != destination)
+	{
+		char const *skipResult = getAttackSkipResult(vehicleId, attackTarget);
+
+		if (skipResult != nullptr)
+		{
+			// a fallback task on a target that is gone is the common case: no row for it
+			if (!(fallback && strcmp(skipResult, "skip-empty") == 0))
+			{
+				autoplay_journal_attack(vehicleId, type == TT_MELEE_ATTACK ? "melee" : "fire", skipResult, getX(attackTarget), getY(attackTarget), -1);
+			}
+
+			complete();
+			return EM_NEXT;
+		}
+
+	}
 
 	// move
 
@@ -451,6 +474,68 @@ static bool isAttackTargetHostile(int vehicleId, MAP const *target)
 	}
 
 	return isHostile(factionId, targetFactionId);
+
+}
+
+/*
+Checks if an attack on the target is still worth it: the target is hostile and there is somebody to attack or a base to capture.
+Returns the journal result of the attack that is skipped or nullptr if the attack goes on.
+*/
+static char const *getAttackSkipResult(int vehicleId, MAP *target)
+{
+	if (!isAttackTargetHostile(vehicleId, target))
+		return "skip-not-hostile";
+
+	if (veh_at(getX(target), getY(target)) != -1)
+		return nullptr;
+
+	if (map_has_item(target, BIT_BASE_IN_TILE) && isUnitCanCaptureBase(getVehicle(vehicleId)->unit_id, target))
+		return nullptr;
+
+	return "skip-empty";
+
+}
+
+// the melee attack ordered last: the engine may refuse it without any move
+static struct
+{
+	int vehiclePad0 = -1;
+	int x = -1;
+	int y = -1;
+	int movesSpent = 0;
+	MAP *target = nullptr;
+} pendingMeleeAttack;
+
+/*
+Called when the engine asks for the next move of the vehicle.
+A melee attack that left the vehicle where it was with the moves it had was refused by the engine: the task is dropped.
+Otherwise the engine would ask for the same attack again and again.
+*/
+void checkRefusedMeleeAttack(int vehicleId)
+{
+	VEH &vehicle = Vehs[vehicleId];
+
+	if (pendingMeleeAttack.vehiclePad0 != vehicle.pad_0)
+		return;
+
+	pendingMeleeAttack.vehiclePad0 = -1;
+
+	if (vehicle.x != pendingMeleeAttack.x || vehicle.y != pendingMeleeAttack.y || vehicle.moves_spent != pendingMeleeAttack.movesSpent)
+		return;
+
+	MAP *target = pendingMeleeAttack.target;
+	autoplay_journal_attack(vehicleId, "melee", "refused", getX(target), getY(target), -1);
+
+	TaskHeap &taskHeap = getTaskHeap(vehicleId);
+
+	for (Task &task : taskHeap.tasks)
+	{
+		if (task.type == TT_MELEE_ATTACK && task.attackTarget == target)
+		{
+			task.complete();
+			break;
+		}
+	}
 
 }
 
@@ -780,6 +865,7 @@ int Task::executeAttack(int vehicleId)
 
 	if (fallback && getVehicleRelativeDamage(vehicleId) > FALLBACK_ATTACK_MAX_RELATIVE_DAMAGE)
 	{
+		autoplay_journal_attack(vehicleId, "melee", "skip-weak", getX(attackTarget), getY(attackTarget), -1);
 		complete();
 		return EM_NEXT;
 	}
@@ -788,6 +874,7 @@ int Task::executeAttack(int vehicleId)
 
 	if (isCopterVehicle(vehicleId) && !isCopterAttackSafe(vehicleId))
 	{
+		autoplay_journal_attack(vehicleId, "melee", "skip-copter-unsafe", getX(attackTarget), getY(attackTarget), -1);
 		complete();
 		return EM_NEXT;
 	}
@@ -798,6 +885,7 @@ int Task::executeAttack(int vehicleId)
 
 	if (!isAttackTargetHostile(vehicleId, attackTarget))
 	{
+		autoplay_journal_attack(vehicleId, "melee", "skip-not-hostile", getX(attackTarget), getY(attackTarget), -1);
 		complete();
 		return EM_NEXT;
 	}
@@ -815,11 +903,17 @@ int Task::executeAttack(int vehicleId)
 
 		if (baseAtAttackLocation && isUnitCanCaptureBase(getVehicle(vehicleId)->unit_id, attackTarget))
 		{
+			autoplay_journal_attack(vehicleId, "melee", "capture", getX(attackTarget), getY(attackTarget), -1);
 			captureBase(vehicleId);
 			return EM_SYNC;
 		}
 
 		// nothing to attack - the task is complete and the next one takes over
+
+		if (!fallback)
+		{
+			autoplay_journal_attack(vehicleId, "melee", "skip-empty", getX(attackTarget), getY(attackTarget), -1);
+		}
 
 		complete();
 		return EM_NEXT;
@@ -832,11 +926,21 @@ int Task::executeAttack(int vehicleId)
 
 	if (defenderVehicleId == -1)
 	{
+		if (!fallback)
+		{
+			autoplay_journal_attack(vehicleId, "melee", "skip-empty", getX(attackTarget), getY(attackTarget), -1);
+		}
+
 		complete();
 		return EM_NEXT;
 	}
 
 	// proceed with attack
+
+	autoplay_journal_attack(vehicleId, "melee", "attack", getX(attackTarget), getY(attackTarget), defenderVehicleId);
+
+	VEH *vehicle = getVehicle(vehicleId);
+	pendingMeleeAttack = {vehicle->pad_0, vehicle->x, vehicle->y, vehicle->moves_spent, attackTarget};
 
 	setMoveTo(vehicleId, attackTarget);
 	return EM_SYNC;
@@ -859,6 +963,7 @@ int Task::executeLongRangeFire(int vehicleId)
 
 	if (fallback && getVehicleRelativeDamage(vehicleId) > FALLBACK_ATTACK_MAX_RELATIVE_DAMAGE)
 	{
+		autoplay_journal_attack(vehicleId, "fire", "skip-weak", getX(attackTarget), getY(attackTarget), -1);
 		complete();
 		return EM_NEXT;
 	}
@@ -869,6 +974,7 @@ int Task::executeLongRangeFire(int vehicleId)
 
 	if (!isAttackTargetHostile(vehicleId, attackTarget))
 	{
+		autoplay_journal_attack(vehicleId, "fire", "skip-not-hostile", getX(attackTarget), getY(attackTarget), -1);
 		complete();
 		return EM_NEXT;
 	}
@@ -886,11 +992,17 @@ int Task::executeLongRangeFire(int vehicleId)
 
 		if (baseAtAttackLocation && isUnitCanCaptureBase(getVehicle(vehicleId)->unit_id, attackTarget))
 		{
+			autoplay_journal_attack(vehicleId, "fire", "capture", getX(attackTarget), getY(attackTarget), -1);
 			captureBase(vehicleId);
 			return EM_SYNC;
 		}
 
 		// nothing to attack - the task is complete and the next one takes over
+
+		if (!fallback)
+		{
+			autoplay_journal_attack(vehicleId, "fire", "skip-empty", getX(attackTarget), getY(attackTarget), -1);
+		}
 
 		complete();
 		return EM_NEXT;
@@ -899,6 +1011,7 @@ int Task::executeLongRangeFire(int vehicleId)
 
 	// long range fire
 
+	autoplay_journal_attack(vehicleId, "fire", "fire", getX(attackTarget), getY(attackTarget), veh_at(getX(attackTarget), getY(attackTarget)));
 	longRangeFire(vehicleId, attackTarget);
 	return EM_SYNC;
 

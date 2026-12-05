@@ -1395,39 +1395,6 @@ void populateFactionInfos()
 			
 		}
 		
-		// closestPlayerBaseRange
-		
-		for (int baseId = 0; baseId < *BaseCount; baseId++)
-		{
-			BASE *base = getBase(baseId);
-			MAP *baseTile = getBaseMapTile(baseId);
-			BaseInfo &baseInfo = aiData.getBaseInfo(baseId);
-			
-			// faction base
-			
-			if (base->faction_id != factionId)
-				continue;
-			
-			baseInfo.closestPlayerBaseRange = INT_MAX;
-			
-			for (int playerBaseId = 0; playerBaseId < *BaseCount; playerBaseId++)
-			{
-				BASE *playerBase = getBase(playerBaseId);
-				MAP *playerBaseTile = getBaseMapTile(playerBaseId);
-				
-				// player base
-				
-				if (playerBase->faction_id != aiFactionId)
-					continue;
-				
-				int range = getRange(playerBaseTile, baseTile);
-				
-				baseInfo.closestPlayerBaseRange = std::min(baseInfo.closestPlayerBaseRange, range);
-				
-			}
-			
-		}
-		
 		// totalVendettaCount
 		
 		factionInfo.totalVendettaCount = 0;
@@ -2269,9 +2236,9 @@ void populateVehicles()
 	
 	debug("populate vehicles - %s\n", MFactions[aiFactionId].noun_faction);
 
-	// assign pad0 values and populate vehicle pad0 map
+	// populate vehicle pad0 map
 
-	populateVehiclePad0Map(true);
+	populateVehiclePad0Map();
 
 	// process vehicles
 
@@ -3881,7 +3848,7 @@ void evaluateDefendLocations()
 		{
 			double approachTime = getVehicleApproachTime(vehicleId, defendData.tile);
 			defendLocationApproachTimes[defendData.tile] = approachTime;
-			double approachTimeCoefficient = approachTime == INF ? 0.0 : getExponentialCoefficient(conf.ai_base_threat_travel_time_scale, approachTime);
+			double approachTimeCoefficient = approachTime == INF ? 0.0 : getExponentialCoefficient(conf.ai_base_threat_travel_time_scale, getTurnDiscountTime(approachTime));
 			defendLocationApproachTimeCoefficients[defendData.tile] = approachTimeCoefficient;
 
 			if (approachTime == INF)
@@ -4501,7 +4468,7 @@ void evaluateBaseProbeDefense()
 			if (approachTime == INF)
 				continue;
 			
-			double approachTimeCoefficient = getExponentialCoefficient(conf.ai_base_threat_travel_time_scale, approachTime);
+			double approachTimeCoefficient = getExponentialCoefficient(conf.ai_base_threat_travel_time_scale, getTurnDiscountTime(approachTime));
 
 			// safeTime
 

@@ -2579,10 +2579,15 @@ MOV_SPOT:
                     goto MOV_END;
                 }
             } else if (!is_human(veh_fc_id)) {
+                // [WTP]
+                // the AI does not refuse a hasty attack: the attack strength is scaled by the moves left and the AI values it so
+                /*
                 // TODO this condition could be adjusted
                 if (moves_avail <= Rules->move_rate_roads / 2) {
                     goto MOV_END;
                 }
+                */
+                //
             }
         }
         *CurrentVehID = veh_id;

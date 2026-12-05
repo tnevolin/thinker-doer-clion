@@ -166,6 +166,7 @@ void autoplay_journal_defend(int baseId, int attackerKinds, double attackerPower
 void autoplay_journal_bunker_removed(int factionId, int tileOwner, int x, int y, double gain);
 // a vehicle assigned to a request (type "defend", "pod", "capture", "repair", "attack"); the vehicle is not moved yet
 void autoplay_journal_assignment(char const* type, int vehicleId, int requestX, int requestY, double gain, double travelTime);
+void autoplay_journal_attack(int vehicleId, char const* kind, char const* result, int targetX, int targetY, int defenderVehicleId);
 // an attack target of the faction: defenders, enemy units counted by the budget, range from our bases, destroy and capture gain
 void autoplay_journal_target(int factionId, int x, int y, int baseId, int defenders, int units, int baseRange, double destroyGain, double captureGain);
 // a request left without a vehicle after the assignment (type "defend", "pod", "capture")

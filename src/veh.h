@@ -29,6 +29,7 @@ void __cdecl veh_put(int veh_id, int x, int y);
 void __cdecl sleep(int veh_id);
 void __cdecl veh_demote(int veh_id);
 void __cdecl veh_promote(int veh_id);
+void veh_assign_identity(int veh_id);
 void __cdecl veh_clear(int veh_id, int unit_id, int faction_id);
 int __cdecl veh_init(int unit_id, int faction_id, int x, int y);
 int __cdecl veh_init_free(int unit_id, int faction_id, int x, int y);
