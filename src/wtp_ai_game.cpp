@@ -299,7 +299,7 @@ double getEfficiency(double enemyPowerDestroyed, double ownPowerLost)
 
 }
 
-// statistics of how much the morale neutral combat effect differs from the one battle_compute gives
+// statistics of how much the initial morale neutral combat effect differs from the one battle_compute gives
 // [native involved: 0 none, 1 attacker, 2 defender][engagement mode]
 namespace
 {
@@ -319,8 +319,8 @@ MoraleShiftStatistics moraleShiftStatistics[3][2];
 
 /*
 Computes combat effect using battle_compute.
-The effect is morale neutral: battle_compute multiplies the strength of each side by its morale factor, the factors are removed here.
-Morale is applied per vehicle.
+The effect is neutral to the initial morale: battle_compute multiplies the strength of each side by its morale factor, the factors of the initial morale of the vehicles are removed here.
+The initial morale is applied per vehicle.
 Creates fake vehicles using units and optionally battle tile.
 */
 double CombatEffectTable::computeUnitCombatEffect(int attackerFactionId, int attackerUnitId, int defenderFactionId, int defenderUnitId, EngagementMode engagementMode, MAP const *attackerTile, MAP const *defenderTile)
@@ -374,10 +374,11 @@ double CombatEffectTable::computeUnitCombatEffect(int attackerFactionId, int att
 	int defenderStrength;
 	wtp_mod_battle_compute(attackerVehicleId, defenderVehicleId, &attackerStrength, &defenderStrength, combat_type);
 
-	// remove morale
+	// remove the initial morale of the vehicles
+	// morale changes made by the battle conditions (Soporific Gas) stay in the effect
 
-	double attackerMoraleMultiplier = getMoraleMultiplier(VehBasicBattleMorale[0]);
-	double defenderMoraleMultiplier = getMoraleMultiplier(VehBasicBattleMorale[1]);
+	double attackerMoraleMultiplier = getMoraleMultiplier(getVehicleMorale(attackerVehicleId));
+	double defenderMoraleMultiplier = getMoraleMultiplier(getVehicleMorale(defenderVehicleId));
 	double attackerStrengthNeutral = static_cast<double>(attackerStrength) / attackerMoraleMultiplier;
 	double defenderStrengthNeutral = static_cast<double>(defenderStrength) / defenderMoraleMultiplier;
 

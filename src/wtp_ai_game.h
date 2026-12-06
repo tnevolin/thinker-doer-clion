@@ -120,7 +120,7 @@ struct CombatEffectTable
 {
 private:
 	
-	// each to each unit combat effects, they are morale neutral: morale is applied per vehicle
+	// each to each unit combat effects, they are initial morale neutral: the initial morale is applied per vehicle
 	// a tile is represented by the signature of its properties that influence combat: tiles with the same signature give the same combat effect
 	// [attackerFactionId][attackerUnitId][defenderFactionId][defenderUnitId][engagementMode][attackerTileSignature][defenderTileSignature] = combatEffect
     MultiKeyMap<double, int, int, int, int, EngagementMode, long long, long long> combatEffects;
