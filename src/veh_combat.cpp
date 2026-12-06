@@ -453,14 +453,14 @@ int __cdecl mod_get_basic_offense(int veh_id_atk, int veh_id_def, int psi_combat
     }
     if (unk_tgl) {
 		// [WTP]
-		// very green morale does not have defense bonus
+		// very green morale does not have defense bonus: the morale floor is 0 instead of 1
 		if (conf.very_green_no_defense_bonus)
 		{
-			// no bonus
+			morale = clamp(morale, 0, 6);
 		}
 		else
 		{
-        morale = clamp(morale, 1, 6);
+			morale = clamp(morale, 1, 6);
 		}
     }
     VehBasicBattleMorale[unk_tgl != 0] = morale; // shifted up from original
@@ -558,15 +558,15 @@ int __cdecl mod_get_basic_defense(int veh_id_def, int veh_id_atk, int psi_combat
     }
     
     // [WTP]
-    // very green morale does not have defense bonus
+    // very green morale does not have defense bonus: the morale floor is 0 instead of 1
     if (conf.very_green_no_defense_bonus)
-	{
-		// no bonus
-	}
-	else
-	{
-    morale = clamp(morale, 1, 6);
-	}
+    {
+    	morale = clamp(morale, 0, 6);
+    }
+    else
+    {
+    	morale = clamp(morale, 1, 6);
+    }
     
     VehBasicBattleMorale[1] = morale;
     morale += 6;

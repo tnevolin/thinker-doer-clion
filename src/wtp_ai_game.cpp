@@ -5698,6 +5698,8 @@ void createFakeVehicle(int vehicleId, int factionId, int unitId)
 {
 	assert(vehicleId >= conf.max_veh_num && vehicleId < conf.max_veh_num + 2);
 	veh_clear(vehicleId, unitId, factionId);
+	// initial morale leaves room for the morale drop of Soporific Gas: morale cannot go below 0
+	Vehs[vehicleId].morale = 2;
 }
 
 /*
