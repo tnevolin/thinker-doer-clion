@@ -145,6 +145,8 @@ set(THINKER_SOURCES
     src/wtp_aiMoveTransport.h
     src/wtp_aiProduction.cpp
     src/wtp_aiProduction.h
+    src/wtp_aiProductionDemand.cpp
+    src/wtp_aiProductionDemand.h
     src/wtp_aiRoute.cpp
     src/wtp_aiRoute.h
     src/wtp_aiTask.cpp

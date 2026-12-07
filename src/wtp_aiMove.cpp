@@ -417,7 +417,8 @@ bool transitLandVehicle(Task task)
 			(
 				vehicleId,
 				transfer.transportStop,
-				destination
+				destination,
+				task.priority
 			);
 			
 		}

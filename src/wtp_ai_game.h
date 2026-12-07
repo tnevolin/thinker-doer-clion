@@ -750,6 +750,8 @@ struct AttackTarget
 	// available after the enemy stacks are evaluated
 	double getDestroyGain() const;
 	double getCaptureGain() const;
+	// what the attackers share: the destroy gain plus the capture gain scaled by the attack priority of a base
+	double getCombatValue() const;
 	double getGain() const;
 	// the unit can attack the defenders; false if there are none
 	bool isUnitCanMeleeAttack(int unitId, MAP *position = nullptr) const;
@@ -806,7 +808,6 @@ struct PodRequest
 {
 	MAP const *tile;
 	double gain;
-	mutable bool assigned = false;
 };
 
 // attack target whose value is not covered by the vehicles assigned to it
@@ -858,9 +859,11 @@ struct TransitRequest
 	int vehiclePad0;
 	MAP *origin;
 	MAP *destination;
+	// priority of the task the passenger is transited for
+	double priority;
 	int seaTransportVehiclePad0 = -1;
 	
-	TransitRequest(int _vehicleId, MAP *_origin, MAP *_destination);
+	TransitRequest(int _vehicleId, MAP *_origin, MAP *_destination, double _priority);
 	int getVehicleId();
 	void setSeaTransportVehicleId(int seaTransportVehicleId);
 	int getSeaTransportVehicleId();
@@ -1102,8 +1105,10 @@ bool compareIdDoubleValueDescending( IdDoubleValue &a,  IdDoubleValue &b);
 bool isOffensiveUnit(int unitId, int factionId);
 bool isOffensiveVehicle(int vehicleId);
 double getExponentialCoefficient(double scale, double value);
-// the time to discount by: whatever happens within the first turn is not discounted, the second turn is discounted by one turn, etc
-double getTurnDiscountTime(double time);
+// the discount of a value by the travel time of a vehicle to its target (the combat scale), shared by the movement and the production
+double getCombatTravelTimeCoefficient(double travelTime);
+// the discount of a base threat by the travel time to the base
+double getBaseThreatTravelTimeCoefficient(double travelTime);
 double getStatisticalBaseSize(double age);
 double getBaseEstimatedSize(double currentSize, double currentAge, double futureAge);
 double getBaseStatisticalWorkerCount(double age);

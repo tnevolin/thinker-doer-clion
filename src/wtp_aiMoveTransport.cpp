@@ -102,13 +102,13 @@ void moveTranportStrategy()
 	
 	debug("moveTranportStrategy - %s\n", getMFaction(aiFactionId)->noun_faction);
 
-	// iterate sea transports
+	// sea transports
+
+	std::vector<int> seaTransportVehicleIds;
 
 	for (robin_hood::pair<int, std::vector<int>> const &seaTransportVehicleIdEntry : aiData.seaTransportVehicleIds)
 	{
-		std::vector<int> seaClusterSeaTransportVehicleIds = seaTransportVehicleIdEntry.second;
-
-		for (int vehicleId : seaClusterSeaTransportVehicleIds)
+		for (int vehicleId : seaTransportVehicleIdEntry.second)
 		{
 			// ReSharper disable once CppTooWideScopeInitStatement
 			VEH *vehicle = getVehicle(vehicleId);
@@ -119,15 +119,32 @@ void moveTranportStrategy()
 			if (vehicle->damage_taken > 0 && getTransportUsedCapacity(vehicleId) == 0 && healEmptyTransport(vehicleId))
 				continue;
 
-			moveSeaTransportStrategy(vehicleId);
-
-			if (!hasTask(vehicleId))
-			{
-				moveAvailableSeaTransportStrategy(vehicleId);
-			}
+			seaTransportVehicleIds.push_back(vehicleId);
 
 		}
 
+	}
+
+	// the steps are separate so that the result does not depend on the order of the transports
+
+	for (int vehicleId : seaTransportVehicleIds)
+	{
+		assignSeaTransportUnloadTask(vehicleId);
+	}
+
+	assignSeaTransportLoadTasks(seaTransportVehicleIds);
+
+	for (int vehicleId : seaTransportVehicleIds)
+	{
+		assignSeaTransportPickupOnTheWayTask(vehicleId);
+	}
+
+	for (int vehicleId : seaTransportVehicleIds)
+	{
+		if (!hasTask(vehicleId))
+		{
+			moveAvailableSeaTransportStrategy(vehicleId);
+		}
 	}
 	
 	// generate transport requests
@@ -152,6 +169,7 @@ void moveTranportStrategy()
 				passengerClass,
 				getX(transitRequest.origin), getY(transitRequest.origin),
 				getX(transitRequest.destination), getY(transitRequest.destination),
+					transitRequest.priority,
 				transitRequest.isFulfilled() ? transitRequest.getSeaTransportVehicleId() : -1
 			);
 		}
@@ -240,32 +258,31 @@ void moveTranportStrategy()
 	
 }
 
-void moveSeaTransportStrategy(int vehicleId)
+/**
+Assigns the unload task to a sea transport carrying passengers: the closest unload request, a colony first.
+*/
+void assignSeaTransportUnloadTask(int vehicleId)
 {
-	MAP *vehicleTile = getVehicleMapTile(vehicleId);
-	
-	debug("moveSeaTransportStrategy [%4d] %s\n", vehicleId, getLocationString(getVehicleMapTile(vehicleId)));
-	
-	// assign unload task
-	
+	debug("assignSeaTransportUnloadTask [%4d] %s\n", vehicleId, getLocationString(getVehicleMapTile(vehicleId)));
+
 	MAP *closestUnloadLocation = nullptr;
 	int closestUnloadLocationPreference = -1;
 	double closestUnloadLocationTravelTime = DBL_MAX;
-	
+
 	for (UnloadRequest &unloadRequest : aiData.transportControl.getSeaTransportUnloadRequests(vehicleId))
 	{
 		int passengerVehicleId = unloadRequest.getVehicleId();
-		
+
 		double travelTime = getVehicleTravelTime(vehicleId, unloadRequest.destination, false);
 		if (travelTime == INF)
 			continue;
-		
+
 		// preference: a colony founds a base on arrival, any other passenger is delivered to the closest drop-off
 
 		int preference = isColonyVehicle(passengerVehicleId) ? 1 : 0;
 
 		// update best
-		
+
 		if
 		(
 			preference > closestUnloadLocationPreference
@@ -277,135 +294,196 @@ void moveSeaTransportStrategy(int vehicleId)
 			closestUnloadLocationPreference = preference;
 			closestUnloadLocationTravelTime = travelTime;
 		}
-		
+
 	}
-	
+
 	if (closestUnloadLocation != nullptr)
 	{
 		setTask(Task(vehicleId, TT_UNLOAD, closestUnloadLocation));
 		trace("\tunload task: %s\n", getLocationString(closestUnloadLocation));
 	}
-	
-	// assign load tasks
-	
-	// not full
-	
+
+}
+
+/**
+Whether the sea transport may take more passengers: it has room and carries no artifact at sea.
+*/
+bool canLoadPassengers(int vehicleId)
+{
 	if (getTransportRemainingCapacity(vehicleId) == 0)
-	{
-		trace("\ttransport is full\n");
-		return;
-	}
-	
-	// not carrying artifact at sea
-	
-	if (!isBaseAt(vehicleTile))
+		return false;
+
+	if (!isBaseAt(getVehicleMapTile(vehicleId)))
 	{
 		for (int passengerVehicleId : getTransportPassengers(vehicleId))
 		{
 			if (isArtifactVehicle(passengerVehicleId))
-			{
-				return;
-			}
+				return false;
 		}
 	}
-	
-	if (!hasTask(vehicleId)) // no task
+
+	return true;
+
+}
+
+/**
+Assigns the load tasks to the sea transports without a task.
+Requests are served in the order of their value, not by what is closest to some transport:
+	- passengers other than combat ones (colony, former, ...) carry no priority and go first,
+	- combat passengers go by the priority of the task they are transited for, the highest first.
+Each request takes the closest available transport.
+*/
+void assignSeaTransportLoadTasks(std::vector<int> const &seaTransportVehicleIds)
+{
+	std::vector<int> availableVehicleIds;
+
+	for (int vehicleId : seaTransportVehicleIds)
 	{
-		TransitRequest *closestTransitRequest = nullptr;
-		double closestLoadLocationTravelTime = INT_MAX;
-		
-		for (TransitRequest &transitRequest : aiData.transportControl.transitRequests)
+		if (!hasTask(vehicleId) && canLoadPassengers(vehicleId))
 		{
-			// not yet fulfilled
-			
-			if (transitRequest.isFulfilled())
-				continue;
-			
-			double travelTime = getVehicleTravelTime(vehicleId, transitRequest.origin, false);
-			if (travelTime == INF)
-				continue;
-			
-			if (travelTime < closestLoadLocationTravelTime)
-			{
-				closestTransitRequest = &transitRequest;
-				closestLoadLocationTravelTime = travelTime;
-			}
-			
+			availableVehicleIds.push_back(vehicleId);
 		}
-		
-		if (closestTransitRequest != nullptr)
-		{
-			setTask(Task(vehicleId, TT_LOAD, closestTransitRequest->origin));
-			closestTransitRequest->setSeaTransportVehicleId(vehicleId);
-			trace("\tload task: %s\n", getLocationString(closestTransitRequest->origin));
-		}
-		
 	}
-	else // has task
+
+	if (availableVehicleIds.empty())
+		return;
+
+	struct RankedRequest
 	{
-		Task *task = getTask(vehicleId);
-		
-		if (task == nullptr)
-			return;
-		
-		// for now don't bother mixing load tasks
+		TransitRequest *request;
+		bool combat;
+	};
+	std::vector<RankedRequest> rankedRequests;
 
-		if (task->type == TT_LOAD)
-			return;
+	for (TransitRequest &transitRequest : aiData.transportControl.transitRequests)
+	{
+		if (transitRequest.isFulfilled())
+			continue;
 
-		// a colony on board is delivered first, no pickups on the way
+		int passengerVehicleId = transitRequest.getVehicleId();
+		rankedRequests.push_back({&transitRequest, passengerVehicleId != -1 && isCombatVehicle(passengerVehicleId)});
 
-		for (int passengerVehicleId : getTransportPassengers(vehicleId))
-		{
-			if (isColonyVehicle(passengerVehicleId))
-				return;
-		}
-
-		MAP *vehicleTile = getVehicleMapTile(vehicleId);
-		MAP *destination = task->getDestination();
-		double currentTravelTime = getVehicleTravelTime(vehicleId, destination, false);
-		if (currentTravelTime == INF)
-			return;
-		
-		TransitRequest *closestTransitRequest = nullptr;
-		double closestLoadLocationTravelTime = currentTravelTime * 150 / 100;
-		
-		for (TransitRequest &transitRequest : aiData.transportControl.transitRequests)
-		{
-			// not yet fulfilled
-			
-			if (transitRequest.isFulfilled())
-				continue;
-			
-			// the ferry reaches the pickup
-
-			if (!isVehicleDestinationReachable(vehicleId, vehicleTile, transitRequest.origin))
-				continue;
-
-			// combined travel time
-
-			double travelTime =
-				+ getVehicleTravelTime(vehicleId, vehicleTile, transitRequest.origin, false)
-				+ getVehicleTravelTime(vehicleId, transitRequest.origin, destination, false)
-			;
-
-			if (travelTime < closestLoadLocationTravelTime)
-			{
-				closestTransitRequest = &transitRequest;
-				closestLoadLocationTravelTime = travelTime;
-			}
-			
-		}
-		
-		if (closestTransitRequest != nullptr)
-		{
-			setTask(Task(vehicleId, TT_LOAD, closestTransitRequest->origin));
-			closestTransitRequest->setSeaTransportVehicleId(vehicleId);
-			trace("\tload task: %s\n", getLocationString(closestTransitRequest->origin));
-		}
-		
 	}
-	
+
+	std::stable_sort
+	(
+		rankedRequests.begin(),
+		rankedRequests.end(),
+		[](RankedRequest const &a, RankedRequest const &b)
+		{
+			if (a.combat != b.combat)
+				return !a.combat;
+			return a.request->priority > b.request->priority;
+		}
+	);
+
+	for (RankedRequest &rankedRequest : rankedRequests)
+	{
+		TransitRequest &transitRequest = *rankedRequest.request;
+
+		size_t closestIndex = availableVehicleIds.size();
+		double closestTravelTime = INF;
+
+		for (size_t index = 0; index < availableVehicleIds.size(); index++)
+		{
+			double travelTime = getVehicleTravelTime(availableVehicleIds.at(index), transitRequest.origin, false);
+
+			if (travelTime < closestTravelTime)
+			{
+				closestIndex = index;
+				closestTravelTime = travelTime;
+			}
+
+		}
+
+		if (closestIndex == availableVehicleIds.size())
+			continue;
+
+		int vehicleId = availableVehicleIds.at(closestIndex);
+
+		setTask(Task(vehicleId, TT_LOAD, transitRequest.origin));
+		transitRequest.setSeaTransportVehicleId(vehicleId);
+		trace("\tload task [%4d]: %s priority=%7.2f\n", vehicleId, getLocationString(transitRequest.origin), transitRequest.priority);
+
+		availableVehicleIds.erase(availableVehicleIds.begin() + closestIndex);
+
+		if (availableVehicleIds.empty())
+			break;
+
+	}
+
+}
+
+/**
+A sea transport on its way to deliver passengers takes one more request if it is within 150% of the current travel time.
+The requests left after the transports without a task are served.
+*/
+void assignSeaTransportPickupOnTheWayTask(int vehicleId)
+{
+	if (!hasTask(vehicleId) || !canLoadPassengers(vehicleId))
+		return;
+
+	Task *task = getTask(vehicleId);
+
+	if (task == nullptr)
+		return;
+
+	// for now don't bother mixing load tasks
+
+	if (task->type == TT_LOAD)
+		return;
+
+	// a colony on board is delivered first, no pickups on the way
+
+	for (int passengerVehicleId : getTransportPassengers(vehicleId))
+	{
+		if (isColonyVehicle(passengerVehicleId))
+			return;
+	}
+
+	MAP *vehicleTile = getVehicleMapTile(vehicleId);
+	MAP *destination = task->getDestination();
+	double currentTravelTime = getVehicleTravelTime(vehicleId, destination, false);
+	if (currentTravelTime == INF)
+		return;
+
+	TransitRequest *closestTransitRequest = nullptr;
+	double closestLoadLocationTravelTime = currentTravelTime * 150 / 100;
+
+	for (TransitRequest &transitRequest : aiData.transportControl.transitRequests)
+	{
+		// not yet fulfilled
+
+		if (transitRequest.isFulfilled())
+			continue;
+
+		// the ferry reaches the pickup
+
+		if (!isVehicleDestinationReachable(vehicleId, vehicleTile, transitRequest.origin))
+			continue;
+
+		// combined travel time
+
+		double travelTime =
+			+ getVehicleTravelTime(vehicleId, vehicleTile, transitRequest.origin, false)
+			+ getVehicleTravelTime(vehicleId, transitRequest.origin, destination, false)
+		;
+
+		if (travelTime < closestLoadLocationTravelTime)
+		{
+			closestTransitRequest = &transitRequest;
+			closestLoadLocationTravelTime = travelTime;
+		}
+
+	}
+
+	if (closestTransitRequest != nullptr)
+	{
+		setTask(Task(vehicleId, TT_LOAD, closestTransitRequest->origin));
+		closestTransitRequest->setSeaTransportVehicleId(vehicleId);
+		trace("\tload task: %s\n", getLocationString(closestTransitRequest->origin));
+	}
+
 }
 
 void moveAvailableSeaTransportStrategy(int vehicleId)

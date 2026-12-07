@@ -44,8 +44,12 @@ struct Task
 	double priority = 0.0;
 	int baseId = -1;
 	bool executed = false;
-	// an attack the vehicle falls back to when its primary task disappears: skipped if the vehicle is weakened
-	bool fallback = false;
+	// a move to a pod: dropped if another vehicle has claimed the pod
+	bool pod = false;
+	// planning: the task occupies the vehicle to the end of the turn, so the tasks below it in the pool are never reached
+	bool terminal = false;
+	// planning: a multi turn movement that the transit translates into the movement, boarding or unboarding the vehicle actually does
+	bool remote = false;
 
 	Task(int _vehicleId, TaskType _type, MAP const *_destination, MAP const *_attackTarget, int _parameter);
 	Task(int _vehicleId, TaskType _type, MAP const *_destination, MAP const *_attackTarget);

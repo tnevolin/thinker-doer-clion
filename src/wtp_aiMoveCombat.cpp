@@ -4,6 +4,7 @@
 
 #include "wtp_aiRoute.h"
 #include "wtp_aiMove.h"
+#include "wtp_aiProductionDemand.h"
 #include "wtp_ai.h"
 #include "wtp_autoplay.h"
 
@@ -44,7 +45,7 @@ Vehicles not needed anywhere are left to the other strategies.
   The value of the target (destroy plus capture) is counted once: the attackers share it, and the gain of the rest is capped by what is left.
 - The gain of a repair is the value of the damage healed, discounted by the travel plus the repair time, at the best place within the repair distance;
   a monolith adds the value of the morale promotion.
-Pod requests left without a vehicle are passed to the production.
+The production demand left by the vehicles is estimated separately (estimateProductionDemand).
 */
 void assignCombatVehicles()
 {
@@ -56,7 +57,6 @@ void assignCombatVehicles()
 
 	std::vector<PodRequest> &podRequests = aiData.production.podRequests;
 	podRequests.clear();
-	aiData.production.attackRequests.clear();
 
 	double podGain = getGainBonus(conf.ai_production_pod_bonus);
 
@@ -102,36 +102,6 @@ void assignCombatVehicles()
 
 	// vehicle and request pairs
 
-	struct CombatOption
-	{
-		int vehicleId;
-		// defended location; nullptr for a pod
-		DefendData *defendData;
-		// base id for police; -1 for a bunker and for a pod
-		int baseId;
-		// pod request; nullptr for a defended location
-		PodRequest *podRequest;
-		double travelTime;
-		double travelTimeCoefficient;
-		double gain;
-		// the vehicle is already at the defended location or moving there
-		bool committed = false;
-		// the tile to repair at or to be promoted by a monolith at; nullptr for the other requests
-		MAP const *repairTile = nullptr;
-		// the enemy stack or empty base to attack; nullptr for the other requests
-		AttackTarget const *attackedTarget = nullptr;
-		// the tile to attack from and the task: melee or artillery attack
-		MAP const *attackPosition = nullptr;
-		TaskType attackTaskType = TT_MELEE_ATTACK;
-		// the vehicle can reach the attack position and attack from it this turn
-		// otherwise this is a multi turn approach to the target
-		bool exact = false;
-		// the value this attack is expected to deliver before the target is capped and the time discounted
-		double attackValue = 0.0;
-		// the expected loss of the attacker itself
-		double attackLoss = 0.0;
-	};
-
 	std::vector<CombatOption> options;
 
 	for (int vehicleId : aiData.combatVehicleIds)
@@ -166,7 +136,7 @@ void assignCombatVehicles()
 				if (travelTime == INF)
 					continue;
 
-				double travelTimeCoefficient = getExponentialCoefficient(conf.ai_base_threat_travel_time_scale, getTurnDiscountTime(travelTime));
+				double travelTimeCoefficient = getBaseThreatTravelTimeCoefficient(travelTime);
 
 				TileInfo &tileInfo = aiData.getTileInfo(tile);
 
@@ -203,7 +173,7 @@ void assignCombatVehicles()
 				if (travelTime == INF)
 					continue;
 
-				double travelTimeCoefficient = getExponentialCoefficient(conf.ai_combat_travel_time_scale, getTurnDiscountTime(travelTime));
+				double travelTimeCoefficient = getCombatTravelTimeCoefficient(travelTime);
 
 				double gain = podRequest.gain * travelTimeCoefficient;
 
@@ -303,7 +273,7 @@ void assignCombatVehicles()
 
 			double repairPriority = repairInfo.full ? conf.ai_combat_priority_repair : conf.ai_combat_priority_repair_partial;
 			double totalTime = std::max(1.0, travelTime + static_cast<double>(repairInfo.time));
-			double timeCoefficient = getExponentialCoefficient(conf.ai_combat_travel_time_scale, getTurnDiscountTime(totalTime));
+			double timeCoefficient = getCombatTravelTimeCoefficient(totalTime);
 
 			double gain = getGainBonus(repairInfo.full ? fullRepairBonus : partRepairBonus) * timeCoefficient * repairPriority;
 
@@ -334,22 +304,21 @@ void assignCombatVehicles()
 	// attack: a vehicle attacks an enemy stack (melee, artillery duel or bombardment) or captures an empty enemy base
 	// a field stack, a garrisoned base and an empty base are one kind of target: defenders (maybe none) and a base (maybe none)
 	// the value of a target is the destroy value of its defenders plus the capture value of its base
-	// it is counted once: the attackers share it
 	// the value of an attack on defenders is the value of one kill, with its share of the base value, times the chance to win
 	// minus the expected loss of the attacker itself: the chance to lose times its destruction gain (not for bombardment)
 	// the value of a capture is the whole value of the target: nothing to win and nothing to lose
 	// a vehicle already moving to the target or to its attack position keeps it unless another one is meaningfully better
+	// every attack option of every vehicle becomes a task valued by its own gain, immediate or remote alike: the task pool orders them
+	// a task on a target that is gone is dropped at execution, so the attackers do not need to be kept off a target
+	// the assignment compares the attack options with the other options of the vehicle by the same gain the attack task gets in the pool
+	// so the vehicle is counted for what its top task is: an attacker does not count as a defender or as a pod taker
+	// the production demand is estimated apart from the assignment: it neither limits nor orders the attack tasks
 
-	robin_hood::unordered_flat_map<MAP const *, double> remainingTargetGains;
+	// the gain of an attack: what the attack itself delivers, discounted by the time to attack
 
-	for (AttackTarget &attackTarget : aiData.attackTargets)
+	auto getAttackTaskGain = [&](CombatOption const &option)
 	{
-		remainingTargetGains[attackTarget.tile] = attackTarget.getDestroyGain() + conf.ai_combat_attack_priority_base * std::max(0.0, attackTarget.getCaptureGain());
-	}
-
-	auto getAttackOptionGain = [&](CombatOption const &option)
-	{
-		double gain = (std::min(option.attackValue, remainingTargetGains.at(option.attackedTarget->tile)) - option.attackLoss) * option.travelTimeCoefficient;
+		double gain = (option.attackValue - option.attackLoss) * option.travelTimeCoefficient;
 
 		if (option.committed)
 		{
@@ -422,7 +391,7 @@ void assignCombatVehicles()
 			// the attack itself takes a full move after the arrival
 			double travelTime = exact ? 0.0 : position.value + static_cast<double>(Rules->move_rate_roads) / static_cast<double>(std::max(1, getVehicleMaxMoves(vehicleId)));
 
-			CombatOption option = {vehicleId, nullptr, -1, nullptr, travelTime, getExponentialCoefficient(conf.ai_combat_travel_time_scale, getTurnDiscountTime(travelTime)), 0.0};
+			CombatOption option = {vehicleId, nullptr, -1, nullptr, travelTime, getCombatTravelTimeCoefficient(travelTime), 0.0};
 			option.committed = (moveToDestination == attackTarget.tile || moveToDestination == position.tile);
 			option.attackedTarget = &attackTarget;
 			option.attackPosition = position.tile;
@@ -430,7 +399,7 @@ void assignCombatVehicles()
 			option.exact = exact;
 			option.attackValue = attackValue;
 			option.attackLoss = attackLoss;
-			option.gain = getAttackOptionGain(option);
+			option.gain = getAttackTaskGain(option);
 
 			options.push_back(option);
 
@@ -444,7 +413,7 @@ void assignCombatVehicles()
 
 			if (stack == nullptr)
 			{
-				double captureValue = remainingTargetGains.at(attackTarget.tile);
+				double captureValue = attackTarget.getCombatValue();
 
 				if (captureValue <= 0.0 || !attackTarget.isUnitCanCapture(unitId))
 					continue;
@@ -659,181 +628,65 @@ void assignCombatVehicles()
 		}
 	}
 
-	// assign the best pair until no vehicle is needed
+	// the pool: the pod, repair and attack tasks of every vehicle, each valued by its own gain
+	// a local task is carried out this turn, a remote task is a multi turn movement
+	// a terminal task (a remote task or a repair) occupies the vehicle to the end of the turn: the pool is truncated below it
+	// a yielding task (a local attack or pod) leaves the vehicle free to act again
+	// the pool orders the tasks at execution: a pod task is dropped when another vehicle has claimed the pod, an attack task when the target is gone
+	// a repair task is never dropped: it concerns the vehicle only
 
-	robin_hood::unordered_flat_set<int> assignedVehicleIds;
+	robin_hood::unordered_flat_map<int, double> poolTopGains;
+	robin_hood::unordered_flat_map<int, CombatOption const *> poolTopOptions;
 
-	// the vehicles assigned to an attack or a capture: the target tile, the priority of the primary task and whether it is an attack this turn
-
-	struct AttackPrimary
+	auto trackPoolTop = [&](CombatOption const &option, double gain)
 	{
-		MAP const *target;
-		double priority;
-		bool exact;
+		auto topIterator = poolTopGains.find(option.vehicleId);
+
+		if (topIterator == poolTopGains.end() || gain > topIterator->second)
+		{
+			poolTopGains[option.vehicleId] = gain;
+			poolTopOptions[option.vehicleId] = &option;
+		}
+
 	};
 
-	robin_hood::unordered_flat_map<int, AttackPrimary> attackPrimaries;
-
-	while (true)
+	auto addPoolTask = [&](CombatOption const &option, Task task, double gain, bool transit)
 	{
-		CombatOption *bestOption = nullptr;
-		double bestGain = 0.0;
+		int vehicleId = option.vehicleId;
+		size_t taskCount = hasTask(vehicleId) ? getTaskHeap(vehicleId).tasks.size() : 0;
 
-		for (CombatOption &option : options)
+		task.priority = gain;
+
+		if (transit)
 		{
-			if (assignedVehicleIds.contains(option.vehicleId))
-				continue;
-
-			if (option.podRequest != nullptr && option.podRequest->assigned)
-				continue;
-
-			if (option.gain > bestGain)
-			{
-				bestOption = &option;
-				bestGain = option.gain;
-			}
-
-		}
-
-		if (bestOption == nullptr)
-			break;
-
-		// set the task
-
-		MAP const *destination =
-			bestOption->defendData != nullptr ? bestOption->defendData->tile :
-			bestOption->podRequest != nullptr ? bestOption->podRequest->tile :
-			bestOption->repairTile != nullptr ? bestOption->repairTile :
-			bestOption->attackedTarget->tile
-		;
-
-		bool transit;
-
-		if (bestOption->defendData != nullptr)
-		{
-			transit = transitVehicle(Task(bestOption->vehicleId, TT_HOLD, destination));
-		}
-		else if (bestOption->attackedTarget != nullptr)
-		{
-			transit = transitVehicle(Task(bestOption->vehicleId, bestOption->attackTaskType, bestOption->attackPosition, bestOption->attackedTarget->tile));
-		}
-		else if (bestOption->repairTile != nullptr)
-		{
-			// a monolith promotes the vehicle that stops on it: the move ends with skip, which triggers it
-			// otherwise the vehicle holds to heal
-			if (map_has_item(bestOption->repairTile, BIT_MONOLITH) && getVehicle(bestOption->vehicleId)->triad() != TRIAD_AIR)
-			{
-				transit = transitVehicle(Task(bestOption->vehicleId, TT_MOVE, destination));
-			}
-			else
-			{
-				transit = transitVehicle(Task(bestOption->vehicleId, TT_HOLD, destination));
-			}
+			if (!transitVehicle(task))
+				return false;
 		}
 		else
 		{
-			transit = transitVehicle(Task(bestOption->vehicleId, TT_MOVE, destination));
+			setTask(task);
 		}
 
-		// the vehicle cannot get there
+		// the tasks that transit added all carry the gain
 
-		if (!transit)
+		std::vector<Task> &tasks = getTaskHeap(vehicleId).tasks;
+
+		for (size_t index = taskCount; index < tasks.size(); index++)
 		{
-			bestOption->gain = 0.0;
-			continue;
+			tasks.at(index).priority = gain;
+			tasks.at(index).terminal = task.terminal;
 		}
 
-		assignedVehicleIds.insert(bestOption->vehicleId);
+		trackPoolTop(option, gain);
 
-		if (bestOption->attackedTarget != nullptr)
-		{
-			attackPrimaries[bestOption->vehicleId] = {bestOption->attackedTarget->tile, bestGain, bestOption->exact};
-		}
+		return true;
 
-		// the priority of the vehicle tasks is the gain of the assignment: the vehicles with the highest gain move first
+	};
 
-		for (Task &task : getTaskHeap(bestOption->vehicleId).tasks)
-		{
-			task.priority = bestGain;
-		}
+	// the attack tasks: one per target, the best mode
+	// an attack this turn is a local task, a multi turn approach is a remote one: a movement to the attack position
+	// the number of the targets is limited by the target budget
 
-		if (bestOption->defendData != nullptr)
-		{
-			DefendData *assignedDefendData = bestOption->defendData;
-
-			assignedDefendData->addDefenderVehicle(bestOption->vehicleId, bestOption->travelTime);
-
-			// the vehicle provides police too
-			if (bestOption->baseId != -1 && !isOgreVehicle(bestOption->vehicleId))
-			{
-				aiData.getBaseInfo(bestOption->baseId).policeData.addVehicle(bestOption->vehicleId);
-			}
-
-			autoplay_journal_assignment("defend", bestOption->vehicleId, getX(destination), getY(destination), bestGain, bestOption->travelTime);
-
-			// the location has changed
-
-			for (CombatOption &option : options)
-			{
-				if (option.defendData != assignedDefendData || assignedVehicleIds.contains(option.vehicleId))
-					continue;
-
-				option.gain = getDefendOptionGain(option);
-
-			}
-
-		}
-		else if (bestOption->attackedTarget != nullptr)
-		{
-			// the attack uses up a part of the value of the target: the other attackers share the rest
-
-			double &remainingTargetGain = remainingTargetGains.at(bestOption->attackedTarget->tile);
-			remainingTargetGain = std::max(0.0, remainingTargetGain - bestOption->attackValue);
-
-			for (CombatOption &option : options)
-			{
-				if (option.attackedTarget != bestOption->attackedTarget || assignedVehicleIds.contains(option.vehicleId))
-					continue;
-
-				option.gain = getAttackOptionGain(option);
-
-			}
-
-			autoplay_journal_assignment(bestOption->attackedTarget->getStack() == nullptr ? "capture" : "attack", bestOption->vehicleId, getX(destination), getY(destination), bestGain, bestOption->travelTime);
-
-		}
-		else if (bestOption->repairTile != nullptr)
-		{
-			autoplay_journal_assignment("repair", bestOption->vehicleId, getX(destination), getY(destination), bestGain, bestOption->travelTime);
-		}
-		else
-		{
-			bestOption->podRequest->assigned = true;
-
-			autoplay_journal_assignment("pod", bestOption->vehicleId, getX(destination), getY(destination), bestGain, bestOption->travelTime);
-
-		}
-
-		debug
-		(
-			"\t[%4d] %s -> %s %s gain=%5.2f\n"
-			, bestOption->vehicleId
-			, getLocationString(getVehicleMapTile(bestOption->vehicleId))
-			, getLocationString(destination)
-			, bestOption->defendData != nullptr ? "defend" : bestOption->repairTile != nullptr ? "repair" : bestOption->attackedTarget != nullptr ? (bestOption->attackedTarget->getStack() == nullptr ? "capture" : "attack") : "pod"
-			, bestGain
-		);
-
-	}
-
-	// the other attacks of the vehicle and its approaches
-	// the heap of a vehicle with an attack primary also holds the other attacks it can make this turn and a few approaches to targets it cannot reach this turn
-	// the tasks are ordered by their own gain, valued uncapped by what the other attackers left
-	// there is no need to keep the attackers from piling up on one target: a target that is gone costs nothing, the task is dropped before the vehicle moves
-	// an approach does not end by itself: the tasks below it run only if its target disappears
-	// the approaches are as many as the targets: the number of the targets is limited by the target budget
-
-	if (!attackPrimaries.empty())
 	{
 		struct Candidate
 		{
@@ -841,31 +694,23 @@ void assignCombatVehicles()
 			double gain;
 		};
 
-		robin_hood::unordered_flat_map<int, std::vector<Candidate>> exactCandidates;
-		robin_hood::unordered_flat_map<int, std::vector<Candidate>> approachCandidates;
+		robin_hood::unordered_flat_map<int, std::vector<Candidate>> vehicleCandidates;
 
 		for (CombatOption const &option : options)
 		{
 			if (option.attackedTarget == nullptr)
 				continue;
 
-			auto primaryIterator = attackPrimaries.find(option.vehicleId);
-
-			if (primaryIterator == attackPrimaries.end() || primaryIterator->second.target == option.attackedTarget->tile)
-				continue;
-
-			double gain = (option.attackValue - option.attackLoss) * option.travelTimeCoefficient;
+			double gain = option.gain;
 
 			if (gain <= 0.0)
 				continue;
 
-			std::vector<Candidate> &vehicleCandidates = (option.exact ? exactCandidates : approachCandidates)[option.vehicleId];
-
-			// one task per target: the best mode
+			std::vector<Candidate> &candidates = vehicleCandidates[option.vehicleId];
 
 			bool found = false;
 
-			for (Candidate &candidate : vehicleCandidates)
+			for (Candidate &candidate : candidates)
 			{
 				if (candidate.option->attackedTarget == option.attackedTarget)
 				{
@@ -880,38 +725,32 @@ void assignCombatVehicles()
 
 			if (!found)
 			{
-				vehicleCandidates.push_back({&option, gain});
+				candidates.push_back({&option, gain});
 			}
 
 		}
 
-		for (auto &[vehicleId, candidates] : exactCandidates)
+		for (auto &[vehicleId, candidates] : vehicleCandidates)
 		{
 			for (Candidate const &candidate : candidates)
 			{
 				CombatOption const &option = *candidate.option;
 
-				Task task(vehicleId, option.attackTaskType, option.attackPosition, option.attackedTarget->tile);
-				task.fallback = true;
-				task.priority = candidate.gain;
-				setTask(task);
+				if (option.exact)
+				{
+					addPoolTask(option, Task(vehicleId, option.attackTaskType, option.attackPosition, option.attackedTarget->tile), candidate.gain, false);
+				}
+				else
+				{
+					Task task(vehicleId, TT_MOVE, option.attackPosition);
+					task.terminal = true;
+					task.remote = true;
 
-			}
+					addPoolTask(option, task, candidate.gain, false);
 
-		}
+				}
 
-		// the approaches: the position is reachable by the vehicle itself, so there is nothing to transit
-
-		for (auto &[vehicleId, candidates] : approachCandidates)
-		{
-			for (Candidate const &candidate : candidates)
-			{
-				CombatOption const &option = *candidate.option;
-
-				Task task(vehicleId, option.attackTaskType, option.attackPosition, option.attackedTarget->tile);
-				task.fallback = true;
-				task.priority = candidate.gain;
-				setTask(task);
+				debug("\t[%4d] attack task %s -> %s from %s %s gain=%5.2f\n", vehicleId, getLocationString(getVehicleMapTile(vehicleId)), getLocationString(option.attackedTarget->tile), getLocationString(option.attackPosition), option.exact ? "exact" : "approach", candidate.gain);
 
 			}
 
@@ -919,46 +758,269 @@ void assignCombatVehicles()
 
 	}
 
-	// keep the attack targets not sufficiently attacked for the production: the value left after the assigned vehicles took their share
+	// the pod and repair tasks
 
-	for (AttackTarget const &attackTarget : aiData.attackTargets)
+	for (CombatOption &option : options)
 	{
-		double remainingTargetGain = remainingTargetGains.at(attackTarget.tile);
+		if (option.gain <= 0.0)
+			continue;
 
-		if (remainingTargetGain > 0.0)
+		if (option.podRequest != nullptr)
 		{
-			aiData.production.attackRequests.push_back({attackTarget, remainingTargetGain});
+			Task task(option.vehicleId, TT_MOVE, option.podRequest->tile);
+			task.pod = true;
+
+			// a pod beyond this turn is a remote task
+
+			if (option.travelTime > 1.0)
+			{
+				task.terminal = true;
+				task.remote = true;
+				addPoolTask(option, task, option.gain, false);
+			}
+			else if (!addPoolTask(option, task, option.gain, true))
+			{
+				option.gain = 0.0;
+			}
+
+		}
+		else if (option.repairTile != nullptr)
+		{
+			// a monolith promotes the vehicle that stops on it: the move ends with skip, which triggers it
+			// otherwise the vehicle holds to heal
+
+			bool monolith = map_has_item(option.repairTile, BIT_MONOLITH) && getVehicle(option.vehicleId)->triad() != TRIAD_AIR;
+
+			// a repair occupies the vehicle: it is a terminal task
+			// a repair place beyond this turn is a remote task: the vehicle only moves there
+
+			if (option.travelTime > 1.0)
+			{
+				Task task(option.vehicleId, TT_MOVE, option.repairTile);
+				task.terminal = true;
+				task.remote = true;
+				addPoolTask(option, task, option.gain, false);
+			}
+			else
+			{
+				Task task(option.vehicleId, monolith ? TT_MOVE : TT_HOLD, option.repairTile);
+				task.terminal = true;
+
+				if (!addPoolTask(option, task, option.gain, true))
+				{
+					option.gain = 0.0;
+				}
+
+			}
+
 		}
 
 	}
 
-	// keep the pod requests without a vehicle for the production
+	// the defense is a single purpose task: a vehicle defends if the defense beats the best of its pool, and then it has no other task
+	// otherwise the defense is not considered, so the vehicle does not count for the saturation of the location
 
-	podRequests.erase(std::remove_if(podRequests.begin(), podRequests.end(), [](PodRequest const &podRequest) { return podRequest.assigned; }), podRequests.end());
+	robin_hood::unordered_flat_set<int> defenderVehicleIds;
 
-	// journal the requests left without a vehicle
-
-	if (autoplay_journal_wanted())
+	while (true)
 	{
-		for (auto &[tile, defendData] : aiData.defendLocations)
+		CombatOption *bestOption = nullptr;
+		double bestGain = 0.0;
+
+		for (CombatOption &option : options)
 		{
-			if (!defendData.isSufficient())
+			if (option.defendData == nullptr || defenderVehicleIds.contains(option.vehicleId))
+				continue;
+
+			auto topIterator = poolTopGains.find(option.vehicleId);
+			double poolTopGain = (topIterator == poolTopGains.end() ? 0.0 : topIterator->second);
+
+			if (option.gain <= poolTopGain)
+				continue;
+
+			if (option.gain > bestGain)
 			{
-				autoplay_journal_unfulfilled(aiFactionId, "defend", getX(tile), getY(tile), defendData.targetGain);
+				bestOption = &option;
+				bestGain = option.gain;
+			}
+
+		}
+
+		if (bestOption == nullptr)
+			break;
+
+		int vehicleId = bestOption->vehicleId;
+		MAP const *destination = bestOption->defendData->tile;
+
+		// replace the pool with the defend task
+
+		std::vector<Task> poolTasks;
+
+		if (hasTask(vehicleId))
+		{
+			poolTasks = getTaskHeap(vehicleId).tasks;
+			getTaskHeap(vehicleId).tasks.clear();
+		}
+
+		// the vehicle cannot get there
+
+		if (!transitVehicle(Task(vehicleId, TT_HOLD, destination)))
+		{
+			if (poolTasks.empty())
+			{
+				deleteVehicleTasks(vehicleId);
+			}
+			else
+			{
+				getTaskHeap(vehicleId).tasks = poolTasks;
+			}
+
+			bestOption->gain = 0.0;
+			continue;
+
+		}
+
+		defenderVehicleIds.insert(vehicleId);
+
+		for (Task &task : getTaskHeap(vehicleId).tasks)
+		{
+			task.priority = bestGain;
+		}
+
+		DefendData *assignedDefendData = bestOption->defendData;
+
+		assignedDefendData->addDefenderVehicle(vehicleId, bestOption->travelTime);
+
+		// the vehicle provides police too
+		if (bestOption->baseId != -1 && !isOgreVehicle(vehicleId))
+		{
+			aiData.getBaseInfo(bestOption->baseId).policeData.addVehicle(vehicleId);
+		}
+
+		autoplay_journal_assignment("defend", vehicleId, getX(destination), getY(destination), bestGain, bestOption->travelTime);
+
+		debug("\t[%4d] %s -> %s defend gain=%5.2f\n", vehicleId, getLocationString(getVehicleMapTile(vehicleId)), getLocationString(destination), bestGain);
+
+		// the location has changed
+
+		for (CombatOption &option : options)
+		{
+			if (option.defendData != assignedDefendData || defenderVehicleIds.contains(option.vehicleId))
+				continue;
+
+			option.gain = getDefendOptionGain(option);
+
+		}
+
+	}
+
+	// truncate the pools: a terminal task occupies the vehicle to the end of the turn, so the tasks below it are deleted
+	// the pool of a defender is its defend task only
+
+	for (int vehicleId : aiData.combatVehicleIds)
+	{
+		if (!hasTask(vehicleId))
+			continue;
+
+		std::vector<Task> &tasks = getTaskHeap(vehicleId).tasks;
+
+		double terminalPriority = -INF;
+
+		for (Task const &task : tasks)
+		{
+			if (task.terminal)
+			{
+				terminalPriority = std::max(terminalPriority, task.priority);
 			}
 		}
 
-		for (AttackRequest const &attackRequest : aiData.production.attackRequests)
+		if (terminalPriority == -INF)
+			continue;
+
+		tasks.erase(std::remove_if(tasks.begin(), tasks.end(), [&](Task &task) { return task.priority < terminalPriority; }), tasks.end());
+
+	}
+
+	// translate the remote tasks: the transit turns a movement into the movement, boarding or unboarding the vehicle actually does
+	// it needs no knowledge of the pool, only the task
+	// a failed transit leaves the vehicle without the task
+
+	for (int vehicleId : aiData.combatVehicleIds)
+	{
+		if (!hasTask(vehicleId))
+			continue;
+
+		std::vector<Task> remoteTasks;
+
+		for (Task const &task : getTaskHeap(vehicleId).tasks)
 		{
-			autoplay_journal_unfulfilled(aiFactionId, attackRequest.target.getStack() == nullptr ? "capture" : "attack", getX(attackRequest.target.tile), getY(attackRequest.target.tile), attackRequest.gain);
+			if (task.remote)
+			{
+				remoteTasks.push_back(task);
+			}
 		}
 
-		for (PodRequest const &podRequest : podRequests)
+		if (remoteTasks.empty())
+			continue;
+
+		std::vector<Task> &poolTasks = getTaskHeap(vehicleId).tasks;
+		poolTasks.erase(std::remove_if(poolTasks.begin(), poolTasks.end(), [&](Task &task) { return task.remote; }), poolTasks.end());
+
+		for (Task &task : remoteTasks)
 		{
-			autoplay_journal_unfulfilled(aiFactionId, "pod", getX(podRequest.tile), getY(podRequest.tile), podRequest.gain);
+			double gain = task.priority;
+			task.remote = false;
+
+			size_t taskCount = getTaskHeap(vehicleId).tasks.size();
+
+			if (!transitVehicle(task))
+			{
+				debug("\t[%4d] remote task %s -> %s cannot transit\n", vehicleId, getLocationString(getVehicleMapTile(vehicleId)), getLocationString(task.destination));
+				continue;
+			}
+
+			std::vector<Task> &tasks = getTaskHeap(vehicleId).tasks;
+
+			for (size_t index = taskCount; index < tasks.size(); index++)
+			{
+				tasks.at(index).priority = gain;
+				tasks.at(index).terminal = true;
+			}
+
+		}
+
+		if (getTaskHeap(vehicleId).tasks.empty())
+		{
+			deleteVehicleTasks(vehicleId);
 		}
 
 	}
+
+	// the best task of every other vehicle is what it tries first
+	// the journal shows it, the production demand below is estimated from it
+
+	for (auto &[vehicleId, option] : poolTopOptions)
+	{
+		if (defenderVehicleIds.contains(vehicleId))
+			continue;
+
+		MAP const *destination =
+			option->podRequest != nullptr ? option->podRequest->tile :
+			option->repairTile != nullptr ? option->repairTile :
+			option->attackedTarget->tile
+		;
+
+		autoplay_journal_assignment
+		(
+			option->podRequest != nullptr ? "pod" : option->repairTile != nullptr ? "repair" : option->attackedTarget->getStack() == nullptr ? "capture" : "attack"
+			, vehicleId, getX(destination), getY(destination), poolTopGains.at(vehicleId), option->travelTime
+		);
+
+	}
+
+	// the demand left for the production is estimated from the options: the assignment does not know it
+
+	estimateProductionDemand(options, defenderVehicleIds);
 
 	Profiling::stop("assignCombatVehicles");
 

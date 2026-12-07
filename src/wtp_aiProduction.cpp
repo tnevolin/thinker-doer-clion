@@ -130,7 +130,6 @@ void productionStrategy()
 	populateColonyCoverageData();
 	evaluateNavalInvasionTransportDemand();
 	evaluateGlobalSeaTransportDemand();
-	evaluateGlobalSeaTransportDemand();
 
 	// set production
 	
@@ -1904,7 +1903,7 @@ void evaluateDefensiveProbeUnits()
 				continue;
 			
 			double travelTime = getUnitApproachTime(aiFactionId, unitId, baseTile, targetBaseTile);
-			double travelTimeCoefficient = getExponentialCoefficient(conf.ai_base_threat_travel_time_scale, getTurnDiscountTime(travelTime));
+			double travelTimeCoefficient = getBaseThreatTravelTimeCoefficient(travelTime);
 			
 			// probe
 			
@@ -2086,7 +2085,7 @@ void evaluateOffensiveProbeUnits()
 
 	// priority
 
-	double travelTimeCoefficient = getExponentialCoefficient(conf.ai_combat_travel_time_scale, getTurnDiscountTime(bestTravelTime));
+	double travelTimeCoefficient = getCombatTravelTimeCoefficient(bestTravelTime);
 
 	double gain = conf.ai_production_offensive_probe_gain * aiData.factionInfos.at(aiFactionId).averageBaseGain * shortage * travelTimeCoefficient;
 	double priority = getItemPriority(bestUnitId, gain);
@@ -3014,7 +3013,7 @@ void evaluateBaseDefenseUnits()
 			DefendData &targetDefendData = targetDefendDataIterator->second;
 			
 			double travelTime = getUnitApproachTime(aiFactionId, unitId, baseTile, targetBaseTile);
-			double travelTimeCoefficient = getExponentialCoefficient(conf.ai_base_threat_travel_time_scale, getTurnDiscountTime(travelTime));
+			double travelTimeCoefficient = getBaseThreatTravelTimeCoefficient(travelTime);
 			
 			// police
 			
@@ -3143,7 +3142,7 @@ void evaluateBunkerDefenseUnits()
 			double travelTime = getUnitApproachTime(aiFactionId, unitId, baseTile, targetBunkerTile);
 			if (travelTime == INF)
 				continue;
-			double travelTimeCoefficient = getExponentialCoefficient(conf.ai_base_threat_travel_time_scale, getTurnDiscountTime(travelTime));
+			double travelTimeCoefficient = getBaseThreatTravelTimeCoefficient(travelTime);
 			
 			// protection
 
@@ -3286,7 +3285,7 @@ void evaluateAttackUnits()
 			auto addAttackGain = [&](MapDoubleValue const &position, double attackValue, double attackLoss)
 			{
 				double travelTime = position.value + attackTime;
-				double travelTimeCoefficient = getExponentialCoefficient(conf.ai_combat_travel_time_scale, getTurnDiscountTime(travelTime));
+				double travelTimeCoefficient = getCombatTravelTimeCoefficient(travelTime);
 				double attackGain = (std::min(attackValue, attackRequest.gain) - attackLoss) * travelTimeCoefficient;
 
 				bestRequestGain = std::max(bestRequestGain, attackGain);

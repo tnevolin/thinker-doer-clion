@@ -742,8 +742,8 @@ H	turn faction | HP healed back (summed from the start)
 G	turn faction x y | base id (-1 for a field stack), defenders, enemy units counted by the budget, range from our bases | destroy gain, capture gain (written during the faction turn)
 A	turn faction type vehicle name x y | request x y | gain, travel time | identity (pad_0) (a vehicle assignment, written during the faction turn)
 K	turn faction identity name | kind (melee/fire) x y | target x y | result | defender identity, defender name
-	(an attack task execution; result: attack, fire, capture, or skip-weak/skip-copter-unsafe/skip-not-hostile/skip-empty,
-	or refused: the engine refused the melee attack without a move; skip-empty is written for the primary tasks only, not for the fallback ones)
+	(an attack task execution; result: attack, fire, capture, or skip-copter-unsafe/skip-not-hostile,
+	or refused: the engine refused the melee attack without a move; a task on a target that is gone is dropped without a row)
 	The vehicle identity (pad_0) stays the same for the life of a vehicle and is the key across turns and kills: vehicle ids shift.
 */
 static FILE* journalFile = nullptr;
@@ -1005,14 +1005,14 @@ void autoplay_journal_unfulfilled(int factionId, char const* type, int requestX,
 		*CurrentTurn, factionId, type, requestX, requestY, gain);
 }
 
-void autoplay_journal_transit(int vehicleId, char const* passengerClass, int originX, int originY, int destinationX, int destinationY, int transportId)
+void autoplay_journal_transit(int vehicleId, char const* passengerClass, int originX, int originY, int destinationX, int destinationY, double priority, int transportId)
 {
 	if (!journalFile)
 		return;
 
 	VEH* vehicle = &Vehs[vehicleId];
-	fprintf(journalFile, "Q\t%d\t%d\t%d\t%s\t%s\t%d\t%d\t%d\t%d\t%d\n",
-		*CurrentTurn, vehicle->faction_id, vehicleId, vehicle->name(), passengerClass, originX, originY, destinationX, destinationY, transportId);
+	fprintf(journalFile, "Q\t%d\t%d\t%d\t%s\t%s\t%d\t%d\t%d\t%d\t%.4f\t%d\n",
+		*CurrentTurn, vehicle->faction_id, vehicleId, vehicle->name(), passengerClass, originX, originY, destinationX, destinationY, priority, transportId);
 }
 
 void autoplay_journal_garrison(int vehicleId, int kind, int destinationX, int destinationY)

@@ -1,0 +1,131 @@
+#include "wtp_aiProductionDemand.h"
+
+#include "wtp_autoplay.h"
+
+/*
+Estimates the demand the combat vehicles leave to the production: the attack targets and the pods nobody is going to take.
+The pools of the vehicles are not exclusive, so there is no fact about who attacks what: the demand is an estimate.
+Every vehicle that does not defend takes its best option, the best vehicle first:
+a pod is taken by one vehicle, an attack takes its share of the target value and the vehicles after it see the rest.
+It is an estimate only: it neither limits nor orders the tasks of the vehicles.
+The result is in aiData.production: the attack requests and the pod requests left.
+*/
+void estimateProductionDemand(std::vector<CombatOption> const &options, robin_hood::unordered_flat_set<int> const &defenderVehicleIds)
+{
+	std::vector<PodRequest> &podRequests = aiData.production.podRequests;
+	aiData.production.attackRequests.clear();
+
+	robin_hood::unordered_flat_map<MAP const *, double> remainingTargetGains;
+
+	for (AttackTarget const &attackTarget : aiData.attackTargets)
+	{
+		remainingTargetGains[attackTarget.tile] = attackTarget.getCombatValue();
+	}
+
+	robin_hood::unordered_flat_set<PodRequest const *> assignedPodRequests;
+	robin_hood::unordered_flat_set<int> estimatedVehicleIds = defenderVehicleIds;
+
+	// a pod and a repair are valued as the assignment valued them, an attack by what is left of the target
+
+	auto getEstimateGain = [&](CombatOption const &option)
+	{
+		if (option.attackedTarget == nullptr)
+			return option.gain;
+
+		return (std::min(option.attackValue, remainingTargetGains.at(option.attackedTarget->tile)) - option.attackLoss) * option.travelTimeCoefficient;
+
+	};
+
+	while (true)
+	{
+		CombatOption const *bestOption = nullptr;
+		double bestGain = 0.0;
+
+		for (CombatOption const &option : options)
+		{
+			if (option.defendData != nullptr || estimatedVehicleIds.contains(option.vehicleId))
+				continue;
+
+			if (option.podRequest != nullptr && assignedPodRequests.contains(option.podRequest))
+				continue;
+
+			double gain = getEstimateGain(option);
+
+			if (gain > bestGain)
+			{
+				bestOption = &option;
+				bestGain = gain;
+			}
+
+		}
+
+		if (bestOption == nullptr)
+			break;
+
+		estimatedVehicleIds.insert(bestOption->vehicleId);
+
+		if (bestOption->podRequest != nullptr)
+		{
+			assignedPodRequests.insert(bestOption->podRequest);
+		}
+		else if (bestOption->attackedTarget != nullptr)
+		{
+			double &remainingTargetGain = remainingTargetGains.at(bestOption->attackedTarget->tile);
+			remainingTargetGain = std::max(0.0, remainingTargetGain - bestOption->attackValue);
+		}
+
+	}
+
+	// keep the attack targets not sufficiently attacked for the production: the value left after the vehicles took their share
+
+	for (AttackTarget const &attackTarget : aiData.attackTargets)
+	{
+		double remainingTargetGain = remainingTargetGains.at(attackTarget.tile);
+
+		if (remainingTargetGain > 0.0)
+		{
+			aiData.production.attackRequests.push_back({attackTarget, remainingTargetGain});
+		}
+
+	}
+
+	// keep the pod requests without a vehicle for the production
+	// the options point into the pod requests: they are not used after this
+
+	std::vector<PodRequest> unassignedPodRequests;
+
+	for (PodRequest const &podRequest : podRequests)
+	{
+		if (!assignedPodRequests.contains(&podRequest))
+		{
+			unassignedPodRequests.push_back(podRequest);
+		}
+	}
+
+	podRequests = unassignedPodRequests;
+
+	// journal the requests left without a vehicle
+
+	if (autoplay_journal_wanted())
+	{
+		for (auto &[tile, defendData] : aiData.defendLocations)
+		{
+			if (!defendData.isSufficient())
+			{
+				autoplay_journal_unfulfilled(aiFactionId, "defend", getX(tile), getY(tile), defendData.targetGain);
+			}
+		}
+
+		for (AttackRequest const &attackRequest : aiData.production.attackRequests)
+		{
+			autoplay_journal_unfulfilled(aiFactionId, attackRequest.target.getStack() == nullptr ? "capture" : "attack", getX(attackRequest.target.tile), getY(attackRequest.target.tile), attackRequest.gain);
+		}
+
+		for (PodRequest const &podRequest : podRequests)
+		{
+			autoplay_journal_unfulfilled(aiFactionId, "pod", getX(podRequest.tile), getY(podRequest.tile), podRequest.gain);
+		}
+
+	}
+
+}

@@ -48,9 +48,6 @@ Task *TaskHeap::get()
 
 // Task
 
-// the relative damage above which a vehicle does not take a fallback attack
-static double constexpr FALLBACK_ATTACK_MAX_RELATIVE_DAMAGE = 0.5;
-
 // the relative health below which a copter does not attack if it cannot return to an airbase the same turn
 // it loses health every turn in the field: a weaker one would not survive the turn
 static double constexpr COPTER_FIELD_MIN_RELATIVE_HEALTH = 0.7;
@@ -293,7 +290,22 @@ int Task::execute(int vehicleId)
 	VEH *vehicle = getVehicle(vehicleId);
 	MAP *vehicleTile = getVehicleMapTile(vehicleId);
 
+	// a pod task is dropped before the vehicle moves if another vehicle has claimed the pod: it is moving there
 	// an attack on a target that is gone is dropped before the vehicle moves: its moves are left to the other tasks
+
+	if (pod && destination != nullptr && vehicleTile != destination)
+	{
+		for (int otherVehicleId : aiData.combatVehicleIds)
+		{
+			if (otherVehicleId != vehicleId && getVehicleMoveToDestination(otherVehicleId) == destination)
+			{
+				complete();
+				return EM_NEXT;
+			}
+
+		}
+
+	}
 
 	if ((type == TT_MELEE_ATTACK || type == TT_ARTILLERY_ATTACK) && attackTarget != nullptr && destination != nullptr && vehicleTile != destination)
 	{
@@ -301,8 +313,8 @@ int Task::execute(int vehicleId)
 
 		if (skipResult != nullptr)
 		{
-			// a fallback task on a target that is gone is the common case: no row for it
-			if (!(fallback && strcmp(skipResult, "skip-empty") == 0))
+			// a task on a target that is gone is the common case: no row for it
+			if (strcmp(skipResult, "skip-empty") != 0)
 			{
 				autoplay_journal_attack(vehicleId, type == TT_MELEE_ATTACK ? "melee" : "fire", skipResult, getX(attackTarget), getY(attackTarget), -1);
 			}
@@ -861,15 +873,6 @@ int Task::executeAttack(int vehicleId)
 		return EM_NEXT;
 	}
 
-	// a fallback attack was valued for a healthy vehicle: a weakened one does not take it
-
-	if (fallback && getVehicleRelativeDamage(vehicleId) > FALLBACK_ATTACK_MAX_RELATIVE_DAMAGE)
-	{
-		autoplay_journal_attack(vehicleId, "melee", "skip-weak", getX(attackTarget), getY(attackTarget), -1);
-		complete();
-		return EM_NEXT;
-	}
-
 	// a copter does not attack if it would be stuck in the field too weak to survive it
 
 	if (isCopterVehicle(vehicleId) && !isCopterAttackSafe(vehicleId))
@@ -910,11 +913,6 @@ int Task::executeAttack(int vehicleId)
 
 		// nothing to attack - the task is complete and the next one takes over
 
-		if (!fallback)
-		{
-			autoplay_journal_attack(vehicleId, "melee", "skip-empty", getX(attackTarget), getY(attackTarget), -1);
-		}
-
 		complete();
 		return EM_NEXT;
 
@@ -926,11 +924,6 @@ int Task::executeAttack(int vehicleId)
 
 	if (defenderVehicleId == -1)
 	{
-		if (!fallback)
-		{
-			autoplay_journal_attack(vehicleId, "melee", "skip-empty", getX(attackTarget), getY(attackTarget), -1);
-		}
-
 		complete();
 		return EM_NEXT;
 	}
@@ -955,15 +948,6 @@ int Task::executeLongRangeFire(int vehicleId)
 
 	if (attackTarget == nullptr)
 	{
-		complete();
-		return EM_NEXT;
-	}
-
-	// a fallback attack was valued for a healthy vehicle: a weakened one does not take it
-
-	if (fallback && getVehicleRelativeDamage(vehicleId) > FALLBACK_ATTACK_MAX_RELATIVE_DAMAGE)
-	{
-		autoplay_journal_attack(vehicleId, "fire", "skip-weak", getX(attackTarget), getY(attackTarget), -1);
 		complete();
 		return EM_NEXT;
 	}
@@ -998,11 +982,6 @@ int Task::executeLongRangeFire(int vehicleId)
 		}
 
 		// nothing to attack - the task is complete and the next one takes over
-
-		if (!fallback)
-		{
-			autoplay_journal_attack(vehicleId, "fire", "skip-empty", getX(attackTarget), getY(attackTarget), -1);
-		}
 
 		complete();
 		return EM_NEXT;

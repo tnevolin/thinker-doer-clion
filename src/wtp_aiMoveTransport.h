@@ -19,7 +19,10 @@ struct DeliveryLocation
 
 void moveTranportStrategy();
 bool healEmptyTransport(int vehicleId);
-void moveSeaTransportStrategy(int vehicleId);
+void assignSeaTransportUnloadTask(int vehicleId);
+bool canLoadPassengers(int vehicleId);
+void assignSeaTransportLoadTasks(std::vector<int> const &seaTransportVehicleIds);
+void assignSeaTransportPickupOnTheWayTask(int vehicleId);
 void moveAvailableSeaTransportStrategy(int vehicleId);
 void moveLoadedSeaTransportStrategy(int vehicleId, int passengerId);
 int getCarryingArtifactVehicleId(int transportVehicleId);

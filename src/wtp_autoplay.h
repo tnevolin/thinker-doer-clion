@@ -171,8 +171,8 @@ void autoplay_journal_attack(int vehicleId, char const* kind, char const* result
 void autoplay_journal_target(int factionId, int x, int y, int baseId, int defenders, int units, int baseRange, double destroyGain, double captureGain);
 // a request left without a vehicle after the assignment (type "defend", "pod", "capture")
 void autoplay_journal_unfulfilled(int factionId, char const* type, int requestX, int requestY, double gain);
-// a transit request of a land passenger waiting for a sea transport: passenger class, pickup and destination; transportId is -1 when no transport is assigned
-void autoplay_journal_transit(int vehicleId, char const* passengerClass, int originX, int originY, int destinationX, int destinationY, int transportId);
+// a transit request of a land passenger waiting for a sea transport: passenger class, pickup and destination, task priority; transportId is -1 when no transport is assigned
+void autoplay_journal_transit(int vehicleId, char const* passengerClass, int originX, int originY, int destinationX, int destinationY, double priority, int transportId);
 // a Thinker garrison decision for a vehicle without a WTP task: kind 0 stays at its base, kind 1 moves to another base
 void autoplay_journal_garrison(int vehicleId, int kind, int destinationX, int destinationY);
 // one row of the defense experiment: candidate efficiency for the given attacker artillery share, bombardment rounds and defenders

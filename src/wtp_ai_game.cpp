@@ -2893,6 +2893,11 @@ double AttackTarget::getCaptureGain() const
 	return this->isBase() ? aiData.getBaseInfo(this->baseId).captureGain : 0.0;
 }
 
+double AttackTarget::getCombatValue() const
+{
+	return this->getDestroyGain() + conf.ai_combat_attack_priority_base * std::max(0.0, this->getCaptureGain());
+}
+
 double AttackTarget::getGain() const
 {
 	return this->getDestroyGain() + this->getCaptureGain();
@@ -2951,11 +2956,12 @@ int UnloadRequest::getVehicleId()
 
 // TransitRequest
 
-TransitRequest::TransitRequest(int _vehicleId, MAP *_origin, MAP *_destination)
+TransitRequest::TransitRequest(int _vehicleId, MAP *_origin, MAP *_destination, double _priority)
 {
 	this->vehiclePad0 = getVehicle(_vehicleId)->pad_0;
 	this->origin = _origin;
 	this->destination = _destination;
+	this->priority = _priority;
 }
 
 int TransitRequest::getVehicleId()
@@ -3035,7 +3041,7 @@ double getVehicleDestructionGain(int vehicleId)
 		int baseRange = tileInfo.baseRanges.at(vehicle.triad());
 		
 		double travelTime = static_cast<double>(baseRange) / static_cast<double>(getVehicleSpeed(vehicleId));
-		double travelTimeCoefficient = getExponentialCoefficient(conf.ai_base_threat_travel_time_scale, getTurnDiscountTime(travelTime));
+		double travelTimeCoefficient = getBaseThreatTravelTimeCoefficient(travelTime);
 		
 		vehicleDestructionGain *= travelTimeCoefficient;
 		
@@ -3096,18 +3102,31 @@ void computeUnitDestructionGains()
 	
 }
 
+/*
+Returns the vehicle id by its permanent identity or -1 if there is no such vehicle.
+veh_kill moves every vehicle after the killed one down by one id: a kill that does not go through the wrapper leaves the map stale.
+The entry is checked against the vehicle, and the map is rebuilt if it does not match.
+*/
 int getVehicleIdByPad0(int pad0)
 {
-	robin_hood::unordered_flat_map<int, int>::iterator pad0VehicleIdIterator = aiData.pad0VehicleIds.find(pad0);
+	for (int attempt = 0; attempt < 2; attempt++)
+	{
+		robin_hood::unordered_flat_map<int, int>::iterator pad0VehicleIdIterator = aiData.pad0VehicleIds.find(pad0);
+		
+		if (pad0VehicleIdIterator == aiData.pad0VehicleIds.end())
+			return -1;
+		
+		int vehicleId = pad0VehicleIdIterator->second;
+		
+		if (vehicleId >= 0 && vehicleId < *VehCount && Vehs[vehicleId].pad_0 == pad0)
+			return vehicleId;
+		
+		debug("ERROR: stale vehicle identity map: pad0=%d vehicleId=%d VehCount=%d\n", pad0, vehicleId, *VehCount);
+		populateVehiclePad0Map();
+		
+	}
 	
-	if (pad0VehicleIdIterator == aiData.pad0VehicleIds.end())
-	{
-		return -1;
-	}
-	else
-	{
-		return pad0VehicleIdIterator->second;
-	}
+	return -1;
 	
 }
 
@@ -3323,16 +3342,20 @@ double getExponentialCoefficient(double scale, double value)
 }
 
 /*
-The time to discount by: the actions that happen this turn (time up to one turn) are not discounted.
-The second turn is discounted by one turn, the third by two turns, etc.
+The discount of a value by the time it takes a vehicle to get to its target: the same for a vehicle that exists and for the one the production evaluates.
+The time is fractional and counts from the next move: what the vehicle reaches this turn (up to one turn of travel) is not discounted.
 */
-double getTurnDiscountTime(double time)
+double getCombatTravelTimeCoefficient(double travelTime)
 {
-	if (time == INF)
-		return INF;
-	
-	return std::max(0.0, std::ceil(time - 1.0e-6) - 1.0);
-	
+	return getExponentialCoefficient(conf.ai_combat_travel_time_scale, std::max(0.0, travelTime - 1.0));
+}
+
+/*
+The discount of a base threat by the time it takes the enemy or a defender to get to the base, counted from the next move as above.
+*/
+double getBaseThreatTravelTimeCoefficient(double travelTime)
+{
+	return getExponentialCoefficient(conf.ai_base_threat_travel_time_scale, std::max(0.0, travelTime - 1.0));
 }
 
 double getStatisticalBaseSize(double age)

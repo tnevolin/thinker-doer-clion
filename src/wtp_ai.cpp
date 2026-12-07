@@ -3848,7 +3848,7 @@ void evaluateDefendLocations()
 		{
 			double approachTime = getVehicleApproachTime(vehicleId, defendData.tile);
 			defendLocationApproachTimes[defendData.tile] = approachTime;
-			double approachTimeCoefficient = approachTime == INF ? 0.0 : getExponentialCoefficient(conf.ai_base_threat_travel_time_scale, getTurnDiscountTime(approachTime));
+			double approachTimeCoefficient = approachTime == INF ? 0.0 : getBaseThreatTravelTimeCoefficient(approachTime);
 			defendLocationApproachTimeCoefficients[defendData.tile] = approachTimeCoefficient;
 
 			if (approachTime == INF)
@@ -4468,7 +4468,7 @@ void evaluateBaseProbeDefense()
 			if (approachTime == INF)
 				continue;
 			
-			double approachTimeCoefficient = getExponentialCoefficient(conf.ai_base_threat_travel_time_scale, getTurnDiscountTime(approachTime));
+			double approachTimeCoefficient = getBaseThreatTravelTimeCoefficient(approachTime);
 
 			// safeTime
 

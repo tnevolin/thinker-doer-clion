@@ -427,7 +427,7 @@ void populateSeaTransportWaitTimes(int factionId)
 	
 	debug("populateSeaTransportWaitTimes aiFactionId=%d factionId=%d\n", aiFactionId, factionId);
 	
-	int WAIT_TIME_MULTIPLIER = 2.0;
+	double WAIT_TIME_MULTIPLIER = 2.0;
 	
 	FactionInfo &factionInfo = aiData.factionInfos.at(factionId);
 	
