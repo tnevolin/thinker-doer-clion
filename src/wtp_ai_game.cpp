@@ -2956,12 +2956,13 @@ int UnloadRequest::getVehicleId()
 
 // TransitRequest
 
-TransitRequest::TransitRequest(int _vehicleId, MAP *_origin, MAP *_destination, double _priority)
+TransitRequest::TransitRequest(int _vehicleId, MAP *_origin, MAP *_destination, double _priority, double _readyTime)
 {
 	this->vehiclePad0 = getVehicle(_vehicleId)->pad_0;
 	this->origin = _origin;
 	this->destination = _destination;
 	this->priority = _priority;
+	this->readyTime = _readyTime;
 }
 
 int TransitRequest::getVehicleId()

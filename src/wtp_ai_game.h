@@ -861,9 +861,11 @@ struct TransitRequest
 	MAP *destination;
 	// priority of the task the passenger is transited for
 	double priority;
+	// time for the passenger to reach the passenger stop: the request is made before the passenger gets there
+	double readyTime;
 	int seaTransportVehiclePad0 = -1;
 	
-	TransitRequest(int _vehicleId, MAP *_origin, MAP *_destination, double _priority);
+	TransitRequest(int _vehicleId, MAP *_origin, MAP *_destination, double _priority, double _readyTime);
 	int getVehicleId();
 	void setSeaTransportVehicleId(int seaTransportVehicleId);
 	int getSeaTransportVehicleId();

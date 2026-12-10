@@ -386,7 +386,7 @@ void assignSeaTransportLoadTasks(std::vector<int> const &seaTransportVehicleIds)
 
 		for (size_t index = 0; index < availableVehicleIds.size(); index++)
 		{
-			double travelTime = getVehicleTravelTime(availableVehicleIds.at(index), transitRequest.origin, false);
+			double travelTime = std::max(getVehicleTravelTime(availableVehicleIds.at(index), transitRequest.origin, false), transitRequest.readyTime);
 
 			if (travelTime < closestTravelTime)
 			{
@@ -465,7 +465,7 @@ void assignSeaTransportPickupOnTheWayTask(int vehicleId)
 		// combined travel time
 
 		double travelTime =
-			+ getVehicleTravelTime(vehicleId, vehicleTile, transitRequest.origin, false)
+			+ std::max(getVehicleTravelTime(vehicleId, vehicleTile, transitRequest.origin, false), transitRequest.readyTime)
 			+ getVehicleTravelTime(vehicleId, transitRequest.origin, destination, false)
 		;
 

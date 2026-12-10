@@ -409,18 +409,21 @@ bool transitLandVehicle(Task task)
 		
 		setTask(Task(vehicleId, TT_BOARD, transfer.passengerStop));
 		
-		if (vehicleTile == transfer.passengerStop)
+		// request transportation if the passenger reaches the stop this turn: the transport does not wait a turn for the request
+		// a passenger further away does not ask for a transport yet, otherwise the transports travel for passengers that are far from ready
+		
+		double readyTime = vehicleTile == transfer.passengerStop ? 0.0 : getVehicleTravelTime(vehicleId, transfer.passengerStop, false);
+		
+		if (readyTime <= 1.0)
 		{
-			// request transportation
-			
 			aiData.transportControl.transitRequests.emplace_back
 			(
 				vehicleId,
 				transfer.transportStop,
 				destination,
-				task.priority
+				task.priority,
+				readyTime
 			);
-			
 		}
 		
 		return true;
