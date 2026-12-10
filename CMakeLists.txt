@@ -243,7 +243,10 @@ if(CMAKE_BUILD_TYPE STREQUAL "Release")
 	)
 	add_custom_command(TARGET thinker POST_BUILD
 			# package
-			COMMAND powershell -Command "Compress-Archive -Path '${RELEASE_DIR}/*' -DestinationPath '${RELEASE_DIR}/../TheWillToPower-${WTP_VERSION}.zip' -Force"
+			# CMake's zip writer stores '/' path separators as the ZIP spec requires.
+			# Windows PowerShell 5.1 Compress-Archive stores '\', which Linux unpackers keep as part of the file name.
+			COMMAND ${CMAKE_COMMAND} -E tar cf ${RELEASE_DIR}/../TheWillToPower-${WTP_VERSION}.zip --format=zip .
+			WORKING_DIRECTORY ${RELEASE_DIR}
 			COMMENT "Zipping release artifacts"
 	)
 endif()
