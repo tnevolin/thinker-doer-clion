@@ -20,6 +20,14 @@ void __cdecl stack_put(int veh_id, int x, int y);
 void __cdecl stack_sort(int veh_id);
 void __cdecl stack_sort_2(int veh_id);
 int __cdecl stack_fix(int veh_id);
+// [WTP] attacks touch only hostile units
+bool is_attack_hostile(int faction_id_atk, int faction_id_def);
+int stack_attack_target(int veh_id, int faction_id_atk);
+bool stack_is_mixed(int veh_id, int faction_id_atk);
+// for moving there a tile holding only own and pact units is empty
+bool non_pact_unit_at(int x, int y, int faction_id);
+bool is_spared(int faction_id_atk, int veh_id);
+//
 int __cdecl stack_veh(int veh_id, int flag);
 void __cdecl stack_kill(int veh_id);
 
@@ -39,7 +47,8 @@ void __cdecl kill(int veh_id);
 int __cdecl battle_kill(
     int veh_id, int* num_killed, int* num_relics, int* num_credits, int veh_id_atk, int faction_id_atk);
 void __cdecl battle_kill_stack(
-    int veh_id, int* num_killed, int* num_relics, int* num_credits, int veh_id_atk, int faction_id_atk);
+    int veh_id, int* num_killed, int* num_relics, int* num_credits, int veh_id_atk, int faction_id_atk,
+    int faction_id_spare = -1); // [WTP] >= 0: units not hostile to this faction are left alone
 int __cdecl battle_kill_credits(int veh_id);
 int __cdecl veh_find(int x, int y, int faction_id, int skip_veh_id);
 

@@ -70,7 +70,7 @@ void assignDefensiveProbes()
 			if (!isVehicleDestinationReachable(vehicleId, baseTile))
 				continue;
 
-			double travelTime = getVehicleTravelTime(vehicleId, baseTile, false);
+			double travelTime = getVehicleTravelTime(vehicleId, baseTile);
 			if (travelTime == INF)
 				continue;
 
@@ -80,7 +80,7 @@ void assignDefensiveProbes()
 					: 0.1 * probeData.safeTime + (travelTime - probeData.safeTime)
 			;
 
-			double travelTimeCoefficient = getExponentialCoefficient(conf.ai_base_threat_travel_time_scale, criticalTravelTime);
+			double travelTimeCoefficient = getExponentialCoefficient(conf.ai_defense_travel_time_scale, criticalTravelTime);
 
 			double priority = aiFactionInfo->stolenTechnologyGain * (combatEffect / probeData.requiredEffect) * travelTimeCoefficient;
 

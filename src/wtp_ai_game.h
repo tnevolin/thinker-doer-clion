@@ -302,11 +302,21 @@ struct DefendOutcome
 /*
 Threat evaluation for one defended location.
 Attackers are expected hostile vehicles (count is a presence weight, 1.0 = one healthy vehicle next to the location).
-Defenders are the vehicles assigned to the location.
+Defenders are the vehicles assigned to the location: the plan, whether they stand there or travel.
+Three views:
+the plan counts the assigned defenders wherever they are (movement: whether to send another one),
+the present defense counts the assigned defenders standing at the location (readiness),
+the production counts the assigned defenders that arrive within PRODUCTION_ARRIVAL_TIME.
+Two marks:
+the required mark is the shaped threat, ai_base_threat_multiplier * N + ai_base_threat_margin * N^ai_base_threat_exponent of the expected attacker count N: the present defense is kept up to it (pinned and temporary defenders, hurry),
+the reserved mark is the required mark times (1 + ai_base_defense_reserve): the plan and the production fill the location up to it; the reserve is the ready supply that refills a location losing defenders.
 Combat flow: artillery duels, bombardment, melee.
 */
 struct DefendData
 {
+	// a defender assigned to the location counts for the production when it arrives within this many turns
+	static constexpr double PRODUCTION_ARRIVAL_TIME = 2.0;
+
 	MAP const *tile = nullptr;
 	double targetGain = 0.0;
 
@@ -323,6 +333,11 @@ struct DefendData
 	bool isDefenderVehicleExist(int vehicleId);
 	bool isSufficient();
 	bool isSufficientWithin(double maxArrivalTime);
+	bool isPresentSufficient();
+	bool isProductionSufficient();
+	double getPresentThreatMultiple();
+	DefendDataDefender createVehicleDefender(int vehicleId) const;
+	double getDefenseStrength(double maxArrivalTime = DBL_MAX);
 	double getAttackerPower() const;
 	double getVehicleEfficiency(int vehicleId);
 	double getUnitEfficiency(int factionId, int unitId, double morale);
@@ -334,13 +349,21 @@ private:
 	bool computed = false;
 	bool sufficient = false;
 	double attackerPowerLost = 0.0;
+	bool presentComputed = false;
+	bool presentSufficient = false;
+	double presentAttackerPowerLost = 0.0;
+	bool productionComputed = false;
+	bool productionSufficient = false;
+	double productionAttackerPowerLost = 0.0;
 	std::map<std::tuple<int, int, double>, double> unitEfficiencies;
 
-	DefendDataDefender createVehicleDefender(int vehicleId) const;
 	DefendDataDefender createUnitDefender(int factionId, int unitId, double morale) const;
 	void invalidate();
+	bool isOutcomeSufficient(DefendOutcome const &outcome) const;
 	void compute();
-	DefendOutcome simulate(DefendDataDefender const *candidate, int excludedVehicleId, double maxArrivalTime = DBL_MAX);
+	void computePresent();
+	void computeProduction();
+	DefendOutcome simulate(DefendDataDefender const *candidate, int excludedVehicleId, double maxArrivalTime = DBL_MAX, double attackerScale = 1.0);
 
 };
 
@@ -350,6 +373,7 @@ struct TileTransit
 	TileInfo *tileInfo;
 	std::array<int, MOVEMENT_TYPE_COUNT> hexCosts {};
 	std::array<int, MOVEMENT_TYPE_COUNT> averageHexCosts {};
+	// exact game rule: both tiles are in ZoC and the destination holds no friendly vehicle (directional)
 	std::array<bool, MaxPlayerNum> zocs {};
 
 	TileTransit() = default;
@@ -392,8 +416,8 @@ struct TileInfo
 	
 	std::vector<int> vehicleIds;
 	std::vector<int> playerVehicleIds;
-	std::array<bool, MaxPlayerNum> factionNeedlejetInFlights;
-	std::array<bool, MaxPlayerNum> unfriendlyNeedlejetInFlights;
+	// a needlejet of any faction that only units able to reach it can melee attack the tile: no base, airbase or carrier there
+	bool needlejetInFlight = false;
 	
 	// adjacent tiles
 	StaticVector<TileInfo*, ANGLE_COUNT> adjacentTileInfos;
@@ -737,6 +761,8 @@ struct AttackTarget
 	int baseId;
 	// range from the nearest base of ours
 	int baseRange;
+	// an empty base an armed hostile vehicle can reach within a turn: it is not empty for a capturer coming later
+	bool guarded = false;
 
 	AttackTarget(MAP const *_tile, int _baseId, int _baseRange)
 	: tile(_tile), baseId(_baseId), baseRange(_baseRange)
@@ -753,6 +779,10 @@ struct AttackTarget
 	// what the attackers share: the destroy gain plus the capture gain scaled by the attack priority of a base
 	double getCombatValue() const;
 	double getGain() const;
+	// the defenders the attackers are to destroy, with the margin for the randomness of the combat
+	double getRequiredDamage() const;
+	// the part of it bombardment may cover: bombardment does not destroy
+	double getBombardmentDamage() const;
 	// the unit can attack the defenders; false if there are none
 	bool isUnitCanMeleeAttack(int unitId, MAP *position = nullptr) const;
 	bool isUnitCanArtilleryAttack(int unitId, MAP *position = nullptr) const;
@@ -876,9 +906,12 @@ struct TransportControl
 {
 	robin_hood::unordered_flat_map<int, std::vector<UnloadRequest>> unloadRequests;
 	std::vector<TransitRequest> transitRequests;
+	// passengers still on their way to the stop: they ask for no transport yet but they are demand for one
+	std::vector<TransitRequest> upcomingRequests;
 	
 	void clear();
 	void addUnloadRequest(int seaTransportVehicleId, int vehicleId, MAP *destination, MAP *unboardLocation);
+	void removeVehicleRequests(int vehicleId);
 	std::vector<UnloadRequest> getSeaTransportUnloadRequests(int seaTransportVehicleId);
 	
 };
@@ -1027,7 +1060,6 @@ struct Data
 	std::vector<int> airCombatUnitIds;
 	std::vector<int> landAndAirCombatUnitIds;
 	std::vector<int> seaAndAirCombatUnitIds;
-	robin_hood::unordered_flat_map<int, int> seaTransportRequestCounts;
 	TransportControl transportControl;
 	robin_hood::unordered_flat_map<int, TaskHeap> tasks;
 	// pad_0 of the vehicles that were given a task this turn, including the ones that completed it
@@ -1060,7 +1092,6 @@ struct Data
 	
 	// utility methods
 	
-	void addSeaTransportRequest(int seaCluster);
 	
 };
 
@@ -1109,8 +1140,11 @@ bool isOffensiveVehicle(int vehicleId);
 double getExponentialCoefficient(double scale, double value);
 // the discount of a value by the travel time of a vehicle to its target (the combat scale), shared by the movement and the production
 double getCombatTravelTimeCoefficient(double travelTime);
-// the discount of a base threat by the travel time to the base
+// the discount of a base threat by the enemy travel time to the base
 double getBaseThreatTravelTimeCoefficient(double travelTime);
+double getBaseThreatApproachCoefficient(double approachTime);
+// the discount of a defender value by its travel time to the location it protects, shared by the movement and the production
+double getDefenseTravelTimeCoefficient(double travelTime);
 double getStatisticalBaseSize(double age);
 double getBaseEstimatedSize(double currentSize, double currentAge, double futureAge);
 double getBaseStatisticalWorkerCount(double age);
@@ -1177,8 +1211,8 @@ COMBAT_TYPE getWeaponType(int vehicleId);
 COMBAT_TYPE getArmorType(int vehicleId);
 CombatStrength getMeleeAttackCombatStrength(int vehicleId);
 void assignVehiclesToTransports();
-bool isUnitCanMeleeAttack(int factionId, int unitId, MAP const *position, MAP const *target, bool checkNeedlejetInFlight);
-bool isVehicleCanMeleeAttack(int vehicleId, MAP const *position, MAP const *target, bool checkNeedlejetInFlight);
+bool isUnitCanMeleeAttack(int factionId, int unitId, MAP const *position, MAP const *target);
+bool isVehicleCanMeleeAttack(int vehicleId, MAP const *position, MAP const *target);
 bool isUnitCanArtilleryAttack(int unitId, MAP const *position);
 bool isVehicleCanArtilleryAttack(int vehicleId, MAP const *position);
 double getBaseExtraWorkerGain(int baseId);

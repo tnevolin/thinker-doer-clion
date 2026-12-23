@@ -39,6 +39,43 @@ struct CombatOption
 	double attackValue = 0.0;
 	// the expected loss of the attacker itself
 	double attackLoss = 0.0;
+	// the defenders the attack is expected to destroy, at most one; a capture counts as one
+	double damage = 0.0;
+	// bombardment: it wears the defenders down but does not destroy them
+	bool bombardment = false;
+};
+
+// the damage a target still needs: the defenders the attackers are still to destroy
+// an attack is counted in only while the target needs damage, a bombardment only while the part bombardment may cover is not used up
+struct TargetDamage
+{
+	double remaining = 0.0;
+	double bombardmentRemaining = 0.0;
+
+	TargetDamage() = default;
+
+	explicit TargetDamage(AttackTarget const &attackTarget)
+	: remaining(attackTarget.getRequiredDamage()), bombardmentRemaining(attackTarget.getBombardmentDamage())
+	{}
+
+	bool isNeeded(CombatOption const &option) const
+	{
+		return remaining > 0.0 && (!option.bombardment || bombardmentRemaining > 0.0);
+	}
+
+	void take(CombatOption const &option)
+	{
+		double damage = option.bombardment ? std::min(option.damage, bombardmentRemaining) : option.damage;
+
+		remaining -= damage;
+
+		if (option.bombardment)
+		{
+			bombardmentRemaining -= damage;
+		}
+
+	}
+
 };
 
 void moveCombatStrategy();

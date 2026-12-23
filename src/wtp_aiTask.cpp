@@ -19,14 +19,13 @@ static char const *taskTypeNames[]
 	"UNLO",				//  6
 	"UNBO",				//  7
 	"TERR",				//  8
-	"ORDE",				//  9
-	"HOLD",				// 10
-	"ALER",				// 11
-	"MOVE",				// 12
-	"ARTC",				// 13
-	"MELE",				// 14
-	"ARTI",				// 15
-	"CONV",				// 16
+	"HOLD",				//  9
+	"ALER",				// 10
+	"MOVE",				// 11
+	"ARTC",				// 12
+	"MELE",				// 13
+	"ARTI",				// 14
+	"CONV",				// 15
 };
 
 // TaskHeap
@@ -265,6 +264,96 @@ char *Task::toString()
 
 static char const *getAttackSkipResult(int vehicleId, MAP *target);
 
+/**
+A transfer between a land passenger and a sea transport costs the passenger one road move, as much as it has left.
+*/
+static void spendTransferMoves(int vehicleId)
+{
+	VEH *vehicle = getVehicle(vehicleId);
+	vehicle->moves_spent += std::min(Rules->move_rate_roads, std::max(0, getVehicleRemainingMoves(vehicleId)));
+}
+
+/**
+Puts the passenger on the sea transport if they are adjacent (or in the same tile) and the transport has room.
+Returns true if the passenger is aboard.
+Nothing changes otherwise: a passenger is never left at sea without a transport.
+Either side can call it, so the result does not depend on who comes to the rendezvous first.
+byTransport only tells the journal who completed the transfer.
+*/
+static bool boardPassenger(int passengerVehicleId, int seaTransportVehicleId, bool byTransport)
+{
+	VEH *passengerVehicle = getVehicle(passengerVehicleId);
+	VEH *seaTransportVehicle = getVehicle(seaTransportVehicleId);
+
+	if (isVehicleOnTransport(passengerVehicleId, seaTransportVehicleId))
+		return true;
+
+	// a land unit, wherever it stands: on land or in a sea base
+
+	if (passengerVehicle->triad() != TRIAD_LAND)
+		return false;
+
+	if (map_range(passengerVehicle->x, passengerVehicle->y, seaTransportVehicle->x, seaTransportVehicle->y) > 1)
+		return false;
+
+	if (getTransportRemainingCapacity(seaTransportVehicleId) == 0)
+	{
+		debug("\ttransport [%3d] is full, passenger [%3d] waits\n", seaTransportVehicleId, passengerVehicleId);
+		return false;
+	}
+
+	debug("\tboard passenger: [%3d] %s->%s\n", passengerVehicleId, getLocationString({passengerVehicle->x, passengerVehicle->y}), getLocationString({seaTransportVehicle->x, seaTransportVehicle->y}));
+	veh_put(passengerVehicleId, seaTransportVehicle->x, seaTransportVehicle->y);
+	board(passengerVehicleId, seaTransportVehicleId);
+
+	if (!isVehicleOnTransport(passengerVehicleId, seaTransportVehicleId))
+	{
+		debug("ERROR: passenger [%3d] is not aboard transport [%3d] after boarding\n", passengerVehicleId, seaTransportVehicleId);
+		return false;
+	}
+
+	spendTransferMoves(passengerVehicleId);
+	autoplay_journal_transfer(passengerVehicleId, seaTransportVehicleId, true, byTransport);
+
+	return true;
+
+}
+
+/**
+Puts the passenger from the sea transport onto the land stop if the transport is adjacent to it and the stop is not held by an enemy.
+Returns true if the passenger is on the stop (or was already off the transport).
+Nothing changes otherwise: the passenger stays aboard.
+Either side can call it, so the result does not depend on who comes to the rendezvous first.
+*/
+static bool disembarkPassenger(int passengerVehicleId, int seaTransportVehicleId, MAP *landStop, bool byTransport)
+{
+	VEH *passengerVehicle = getVehicle(passengerVehicleId);
+	VEH *seaTransportVehicle = getVehicle(seaTransportVehicleId);
+
+	if (!isVehicleOnTransport(passengerVehicleId, seaTransportVehicleId))
+		return false;
+
+	if (map_range(seaTransportVehicle->x, seaTransportVehicle->y, getX(landStop), getY(landStop)) > 1)
+		return false;
+
+	int occupantFactionId = veh_who(getX(landStop), getY(landStop));
+
+	if (occupantFactionId != -1 && !isFriendly(passengerVehicle->faction_id, occupantFactionId))
+	{
+		debug("\tlanding stop %s is held by an enemy, passenger [%3d] stays aboard\n", getLocationString(landStop), passengerVehicleId);
+		return false;
+	}
+
+	debug("\tunboard passenger: [%3d] %s->%s\n", passengerVehicleId, getLocationString({passengerVehicle->x, passengerVehicle->y}), getLocationString(landStop));
+	veh_put(passengerVehicleId, getX(landStop), getY(landStop));
+	unboard(passengerVehicleId);
+	spendTransferMoves(passengerVehicleId);
+	autoplay_journal_transfer(passengerVehicleId, seaTransportVehicleId, false, byTransport);
+
+	return true;
+
+}
+
 int Task::execute()
 {
 	debug("Task::execute()\n");
@@ -274,7 +363,7 @@ int Task::execute()
 	if (vehicleId == -1)
 	{
 		debug("ERROR: cannot find vehicle id by pad_0.\n");
-		return EM_DONE;
+		return leaveVehicleForNow();
 	}
 
 	// the task may remove itself, so it is marked before it runs
@@ -295,9 +384,11 @@ int Task::execute(int vehicleId)
 
 	if (pod && destination != nullptr && vehicleTile != destination)
 	{
-		for (int otherVehicleId : aiData.combatVehicleIds)
+		// the vehicle table is scanned: the turn start vehicle lists are stale after a vehicle is killed during the turn
+
+		for (int otherVehicleId = 0; otherVehicleId < *VehCount; otherVehicleId++)
 		{
-			if (otherVehicleId != vehicleId && getVehicleMoveToDestination(otherVehicleId) == destination)
+			if (otherVehicleId != vehicleId && Vehs[otherVehicleId].faction_id == aiFactionId && isCombatVehicle(otherVehicleId) && getVehicleMoveToDestination(otherVehicleId) == destination)
 			{
 				complete();
 				return EM_NEXT;
@@ -325,6 +416,33 @@ int Task::execute(int vehicleId)
 
 	}
 
+	// a passenger that is aboard has boarded: a move order to the pickup stop would release it from the transport
+
+	if (type == TT_BOARD && getVehicleTransportId(vehicleId) != -1)
+	{
+		complete();
+		return leaveVehicleForNow();
+	}
+
+	// a passenger aboard steps ashore when the transport is at the drop-off and waits aboard until then
+	// a move order from the sea would release it from the transport
+
+	if (type == TT_UNBOARD && destination != nullptr)
+	{
+		int seaTransportVehicleId = getVehicleTransportId(vehicleId);
+
+		if (seaTransportVehicleId != -1)
+		{
+			if (disembarkPassenger(vehicleId, seaTransportVehicleId, destination, false))
+			{
+				complete();
+			}
+
+			return leaveVehicleForNow();
+		}
+
+	}
+
 	// move
 
 	if (destination != nullptr && vehicleTile != destination)
@@ -333,14 +451,7 @@ int Task::execute(int vehicleId)
 
 		debug("[%4d] %s -> %s\n", vehicleId, getLocationString({vehicle->x, vehicle->y}), getLocationString(destination));
 
-		if (isCombatVehicle(vehicleId))
-		{
-			setMoveTo(vehicleId, destination);
-		}
-		else
-		{
-			setSafeMoveTo(vehicleId, destination);
-		}
+		setMoveTo(vehicleId, destination);
 
 		// make sure to declare vendetta if moving into neutral base
 
@@ -355,7 +466,7 @@ int Task::execute(int vehicleId)
 
 		}
 
-		return EM_SYNC;
+		return carryOutVehicleOrder();
 
 	}
 
@@ -398,9 +509,6 @@ int Task::executeAction(int  vehicleId)
 	case TT_TERRAFORM:
 		return executeTerraformingAction(vehicleId);
 
-	case TT_ORDER:
-		return executeOrder(vehicleId);
-
 	case TT_HOLD:
 		return executeHold(vehicleId);
 
@@ -423,7 +531,7 @@ int Task::executeAction(int  vehicleId)
 		return executeConvoy(vehicleId);
 
 	default:
-		return EM_DONE;
+		return leaveVehicleForNow();
 	
 	}
 	
@@ -465,27 +573,24 @@ void Task::captureBase(int vehicleId)
 }
 
 /*
-Checks if the faction of the vehicle is hostile to whoever is at the attack target: the vehicles or, if none, the base.
+Checks if the faction of the vehicle is hostile to any of the vehicles at the attack target or, if there are none, to the base.
+Own and pact vehicles do not count: a tile with nobody else is empty.
 Relations can change during the turn and attacking a non hostile faction triggers a vendetta.
 A target with nobody there is left to the attack logic.
 */
 static bool isAttackTargetHostile(int vehicleId, MAP const *target)
 {
 	int factionId = getVehicle(vehicleId)->faction_id;
-	int targetFactionId = veh_who(getX(target), getY(target));
-
-	if (targetFactionId == -1)
+	if (non_pact_unit_at(getX(target), getY(target), factionId))
 	{
-		int baseId = base_at(getX(target), getY(target));
-
-		if (baseId == -1)
-			return true;
-
-		targetFactionId = Bases[baseId].faction_id;
-
+		int vehicleAtTarget = veh_at(getX(target), getY(target));
+		// the vehicles of one tile can be of different factions, the attack goes to the hostile ones
+		return is_attack_hostile(factionId, Vehs[stack_attack_target(vehicleAtTarget, factionId)].faction_id);
 	}
 
-	return isHostile(factionId, targetFactionId);
+	int baseId = base_at(getX(target), getY(target));
+
+	return baseId == -1 || isHostile(factionId, Bases[baseId].faction_id);
 
 }
 
@@ -498,7 +603,7 @@ static char const *getAttackSkipResult(int vehicleId, MAP *target)
 	if (!isAttackTargetHostile(vehicleId, target))
 		return "skip-not-hostile";
 
-	if (veh_at(getX(target), getY(target)) != -1)
+	if (non_pact_unit_at(getX(target), getY(target), getVehicle(vehicleId)->faction_id))
 		return nullptr;
 
 	if (map_has_item(target, BIT_BASE_IN_TILE) && isUnitCanCaptureBase(getVehicle(vehicleId)->unit_id, target))
@@ -555,13 +660,15 @@ int Task::executeNone(int)
 {
 	debug("Task::executeNone\n");
 
-	return EM_DONE;
+	return leaveVehicleForNow();
 
 }
 
 int Task::executeKill(int vehicleId)
 {
 	debug("Task::executeKill\n");
+
+	// the vehicle is gone
 
 	complete();
 	mod_veh_kill(vehicleId);
@@ -573,9 +680,8 @@ int Task::executeSkip(int vehicleId)
 {
 	debug("Task::executeSkip\n");
 
-	mod_veh_skip(vehicleId);
 	complete();
-	return EM_DONE;
+	return finishVehicleTurn(vehicleId);
 
 }
 
@@ -594,9 +700,8 @@ int Task::executeBuild(int vehicleId)
 
 		if (map_has_item(adjacentTile, BIT_BASE_IN_TILE))
 		{
-			mod_veh_skip(vehicleId);
 			complete();
-			return EM_DONE;
+			return finishVehicleTurn(vehicleId);
 		}
 
 	}
@@ -619,7 +724,7 @@ int Task::executeBuild(int vehicleId)
 
 	// build base
 
-	// the colony is consumed
+	// the colony is consumed: the vehicle is gone
 
 	complete();
 	action_build(vehicleId, 0);
@@ -628,67 +733,71 @@ int Task::executeBuild(int vehicleId)
 
 }
 
+/**
+The sea transport takes aboard the passengers of its transit requests that are already adjacent.
+The other passengers are boarded by themselves when they come (executeBoard).
+*/
 int Task::executeLoad(int seaTransportVehicleId)
 {
 	debug("Task::executeLoad\n");
-	
-	VEH *seaTransportVehicle = getVehicle(seaTransportVehicleId);
-	
-	// retrieve transit request
-	
-	std::vector<TransitRequest *> transitRequests;
+
+	bool allAboard = true;
 
 	for (TransitRequest &transitRequest : aiData.transportControl.transitRequests)
 	{
-		if (transitRequest.getSeaTransportVehicleId() == seaTransportVehicleId)
-		{
-			transitRequests.push_back(&transitRequest);
-		}
-		
-	}
-	
-	for (TransitRequest *transitRequest : transitRequests)
-	{
-		int passengerVehicleId = transitRequest->getVehicleId();
-		
+		if (transitRequest.getSeaTransportVehicleId() != seaTransportVehicleId)
+			continue;
+
+		int passengerVehicleId = transitRequest.getVehicleId();
+
 		if (passengerVehicleId == -1)
 		{
 			debug("\tpassenger is not found\n");
-			return EM_DONE;
+			continue;
 		}
-		
-		VEH *passengerVehicle = getVehicle(passengerVehicleId);
-		
-		// passenger should be adjacent to the transport
-		
-		int range = map_range(passengerVehicle->x, passengerVehicle->y, seaTransportVehicle->x, seaTransportVehicle->y);
-		
-		if (range > 1)
+
+		if (!boardPassenger(passengerVehicleId, seaTransportVehicleId, true))
 		{
-			debug("\tpassenger range=%2d\n", range);
-			return EM_DONE;
+			allAboard = false;
 		}
-		
-		// board passenger
-		
-		debug("\tboard passenger: [%3d] %s->%s\n", passengerVehicleId, getLocationString({passengerVehicle->x, passengerVehicle->y}), getLocationString({seaTransportVehicle->x, seaTransportVehicle->y}));
-		veh_put(passengerVehicleId, seaTransportVehicle->x, seaTransportVehicle->y);
-		board(passengerVehicleId, seaTransportVehicleId);
-		
+
 	}
-	
-	mod_veh_skip(seaTransportVehicleId);
-	return EM_SYNC;
+
+	// the transport keeps its moves while passengers are still coming
+
+	if (!allAboard)
+		return leaveVehicleForNow();
+
+	return finishVehicleTurn(seaTransportVehicleId);
 
 }
 
+/**
+The passenger waits at the pickup stop to be taken aboard.
+If the transport assigned to it is already adjacent, it boards.
+*/
 int Task::executeBoard(int vehicleId)
 {
 	debug("Task::executeBoard\n");
 
-	mod_veh_skip(vehicleId);
-	
-	return EM_SYNC;
+	int vehiclePad0 = getVehicle(vehicleId)->pad_0;
+
+	for (TransitRequest &transitRequest : aiData.transportControl.transitRequests)
+	{
+		if (transitRequest.vehiclePad0 != vehiclePad0 || !transitRequest.isFulfilled())
+			continue;
+
+		int seaTransportVehicleId = transitRequest.getSeaTransportVehicleId();
+
+		if (seaTransportVehicleId != -1 && boardPassenger(vehicleId, seaTransportVehicleId, false))
+		{
+			complete();
+			return leaveVehicleForNow();
+		}
+
+	}
+
+	return finishVehicleTurn(vehicleId);
 
 }
 
@@ -698,7 +807,7 @@ int Task::executeUnload(int vehicleId)
 
 	MAP *vehicleTile = getVehicleMapTile(vehicleId);
 
-	// wake up passengers and direct to unboard location
+	// put the passengers ashore at the drop-off: the ones that were not taken off here are taken off by their own unboard task
 
 	for (UnloadRequest &unloadRequest : aiData.transportControl.getSeaTransportUnloadRequests(vehicleId))
 	{
@@ -714,30 +823,23 @@ int Task::executeUnload(int vehicleId)
 		if (passengerVehicleId == -1)
 			continue;
 
-		// verify passenger is indeed a passenger of this transport
-
-		int vehicleTransportId = getVehicleTransportId(passengerVehicleId);
-
-		if (vehicleTransportId != vehicleId)
-			continue;
-
-		// move to unboarding location
-
-		executeUnboard(passengerVehicleId);
+		disembarkPassenger(passengerVehicleId, vehicleId, unloadRequest.unboardLocation, true);
 
 	}
 
 	// wait
 
-	mod_veh_skip(vehicleId);
-	return EM_DONE;
+	return finishVehicleTurn(vehicleId);
 
 }
 
 int Task::executeUnboard(int vehicleId)
 {
-	setMoveTo(vehicleId, destination);
-	return EM_DONE;
+	debug("Task::executeUnboard\n");
+
+	// ashore at the landing stop
+	complete();
+	return finishVehicleTurn(vehicleId);
 
 }
 
@@ -750,20 +852,7 @@ int Task::executeTerraformingAction(int vehicleId)
 	int action = this->parameter;
 	complete();
 	setTerraformingAction(vehicleId, action);
-	return EM_SYNC;
-
-}
-
-int Task::executeOrder(int vehicleId)
-{
-	debug("Task::executeOrder\n");
-
-	// set order
-
-	int order = this->parameter;
-	complete();
-	setVehicleOrder(vehicleId, order);
-	return EM_DONE;
+	return carryOutVehicleOrder();
 
 }
 
@@ -785,10 +874,8 @@ int Task::executeHold(int vehicleId)
 
 	}
 
-	// complete move
-
 	complete();
-	return EM_DONE;
+	return finishVehicleTurn(vehicleId);
 
 }
 
@@ -800,10 +887,8 @@ int Task::executeAlert(int vehicleId)
 
 	setVehicleOnAlert(vehicleId);
 
-	// complete move
-
 	complete();
-	return EM_DONE;
+	return finishVehicleTurn(vehicleId);
 
 }
 
@@ -811,11 +896,10 @@ int Task::executeMove(int vehicleId)
 {
 	debug("Task::executeMove\n");
 
-	// set order
+	// at the destination
 
-	mod_veh_skip(vehicleId);
 	complete();
-	return EM_DONE;
+	return finishVehicleTurn(vehicleId);
 
 }
 
@@ -841,6 +925,8 @@ int Task::executeArtifactContribute(int vehicleId)
 				// destroy vehicle and contribute to project
 
 				int mineralContribution = getArtifactMineralContribution(vehicleId);
+				// the vehicle is gone
+
 				complete();
 				killVehicle(vehicleId);
 				base->minerals_accumulated += mineralContribution;
@@ -855,9 +941,8 @@ int Task::executeArtifactContribute(int vehicleId)
 
 	// otherwise, skip
 
-	mod_veh_skip(vehicleId);
 	complete();
-	return EM_DONE;
+	return finishVehicleTurn(vehicleId);
 
 }
 
@@ -896,7 +981,7 @@ int Task::executeAttack(int vehicleId)
 	// get base and vehicle at attackLocation
 
 	bool baseAtAttackLocation = map_has_item(attackTarget, BIT_BASE_IN_TILE);
-	bool vehicleAtAttackLocation = map_has_item(attackTarget, BIT_VEH_IN_TILE);
+	bool vehicleAtAttackLocation = non_pact_unit_at(getX(attackTarget), getY(attackTarget), getVehicle(vehicleId)->faction_id);
 
 	// nobody is there
 
@@ -908,7 +993,7 @@ int Task::executeAttack(int vehicleId)
 		{
 			autoplay_journal_attack(vehicleId, "melee", "capture", getX(attackTarget), getY(attackTarget), -1);
 			captureBase(vehicleId);
-			return EM_SYNC;
+			return carryOutVehicleOrder();
 		}
 
 		// nothing to attack - the task is complete and the next one takes over
@@ -920,7 +1005,7 @@ int Task::executeAttack(int vehicleId)
 
 	// get defender
 
-	int defenderVehicleId = veh_at(getX(attackTarget), getY(attackTarget));
+	int defenderVehicleId = stack_attack_target(veh_at(getX(attackTarget), getY(attackTarget)), getVehicle(vehicleId)->faction_id);
 
 	if (defenderVehicleId == -1)
 	{
@@ -936,7 +1021,7 @@ int Task::executeAttack(int vehicleId)
 	pendingMeleeAttack = {vehicle->pad_0, vehicle->x, vehicle->y, vehicle->moves_spent, attackTarget};
 
 	setMoveTo(vehicleId, attackTarget);
-	return EM_SYNC;
+	return carryOutVehicleOrder();
 
 }
 
@@ -966,7 +1051,7 @@ int Task::executeLongRangeFire(int vehicleId)
 	// get base and vehicle at attackLocation
 
 	bool baseAtAttackLocation = map_has_item(attackTarget, BIT_BASE_IN_TILE);
-	bool vehicleAtAttackLocation = map_has_item(attackTarget, BIT_VEH_IN_TILE);
+	bool vehicleAtAttackLocation = non_pact_unit_at(getX(attackTarget), getY(attackTarget), getVehicle(vehicleId)->faction_id);
 
 	// nobody is there
 
@@ -978,7 +1063,7 @@ int Task::executeLongRangeFire(int vehicleId)
 		{
 			autoplay_journal_attack(vehicleId, "fire", "capture", getX(attackTarget), getY(attackTarget), -1);
 			captureBase(vehicleId);
-			return EM_SYNC;
+			return carryOutVehicleOrder();
 		}
 
 		// nothing to attack - the task is complete and the next one takes over
@@ -992,7 +1077,7 @@ int Task::executeLongRangeFire(int vehicleId)
 
 	autoplay_journal_attack(vehicleId, "fire", "fire", getX(attackTarget), getY(attackTarget), veh_at(getX(attackTarget), getY(attackTarget)));
 	longRangeFire(vehicleId, attackTarget);
-	return EM_SYNC;
+	return carryOutVehicleOrder();
 
 }
 
@@ -1007,7 +1092,7 @@ int Task::executeConvoy(int vehicleId)
 	complete();
 	set_convoy(vehicleId, static_cast<ResType>(resourceType));
 	setVehicleOrder(vehicleId, ORDER_CONVOY);
-	return EM_DONE;
+	return finishVehicleTurn(vehicleId);
 
 }
 

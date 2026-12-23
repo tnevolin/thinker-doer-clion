@@ -1258,6 +1258,10 @@ int option_handler(void* user, const char* section, const char* name, const char
     {
         cf->ai_production_income_interest_rate = atof(value);
     }
+    else if (MATCH("ai_production_transport_clear_turns"))
+    {
+        cf->ai_production_transport_clear_turns = atof(value);
+    }
     else if (MATCH("ai_production_transport_priority"))
     {
         cf->ai_production_transport_priority = atof(value);
@@ -1492,9 +1496,37 @@ int option_handler(void* user, const char* section, const char* name, const char
     {
         cf->ai_base_threat_travel_time_scale = atof(value);
     }
+    else if (MATCH("ai_base_threat_alien_floor"))
+    {
+        cf->ai_base_threat_alien_floor = atof(value);
+    }
+    else if (MATCH("ai_base_threat_approach_power"))
+    {
+        cf->ai_base_threat_approach_power = atof(value);
+    }
+    else if (MATCH("ai_base_threat_attraction_power"))
+    {
+        cf->ai_base_threat_attraction_power = atof(value);
+    }
+    else if (MATCH("ai_base_threat_screen_pass_chance"))
+    {
+        cf->ai_base_threat_screen_pass_chance = atof(value);
+    }
     else if (MATCH("ai_base_threat_multiplier"))
     {
         cf->ai_base_threat_multiplier = atof(value);
+    }
+    else if (MATCH("ai_base_threat_margin"))
+    {
+        cf->ai_base_threat_margin = atof(value);
+    }
+    else if (MATCH("ai_base_threat_exponent"))
+    {
+        cf->ai_base_threat_exponent = atof(value);
+    }
+    else if (MATCH("ai_base_defense_reserve"))
+    {
+        cf->ai_base_defense_reserve = atof(value);
     }
     else if (MATCH("ai_base_threat_bombardment_rounds"))
     {
@@ -1503,6 +1535,10 @@ int option_handler(void* user, const char* section, const char* name, const char
     else if (MATCH("ai_combat_travel_time_scale"))
     {
         cf->ai_combat_travel_time_scale = atof(value);
+    }
+    else if (MATCH("ai_defense_travel_time_scale"))
+    {
+        cf->ai_defense_travel_time_scale = atof(value);
     }
     else if (MATCH("ai_combat_priority_repair"))
     {
@@ -1523,6 +1559,10 @@ int option_handler(void* user, const char* section, const char* name, const char
     else if (MATCH("ai_combat_target_budget"))
     {
         cf->ai_combat_target_budget = atoi(value);
+    }
+    else if (MATCH("ai_combat_kill_margin"))
+    {
+        cf->ai_combat_kill_margin = atof(value);
     }
     else if (MATCH("ai_combat_advantage"))
     {
@@ -1655,6 +1695,8 @@ int cmd_parse(Config* cf) {
             if (WideCharToMultiByte(CP_ACP, 0, argv[++i], -1, path, sizeof(path), NULL, NULL)) {
                 autoplay.savePath = path;
             }
+        } else if (wcscmp(argv[i], L"-checkpoint") == 0 && i + 1 < argc) {
+            autoplay.checkpointInterval = std::max(0, _wtoi(argv[++i]));
         } else if (wcscmp(argv[i], L"-defenseexperiment") == 0) {
             autoplay.defenseExperiment = true;
         } else if (wcscmp(argv[i], L"-journal") == 0 && i + 1 < argc) {

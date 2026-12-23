@@ -14,14 +14,42 @@ constexpr int MIN_CLUSTER_LANDMARK_DISTANCE = 10;
 constexpr double A_DISTANCE_TRESHOLD = 10.0;
 
 const double RANGED_AIR_TRAVEL_TIME_COEFFICIENT = 1.5;
-const double SEA_TRANSPORT_WAIT_TIME_COEFFICIENT = 4.0;
+// the real wait for a sea transport over the most optimistic one; a higher value discourages oversea transportation
+const double WAIT_TIME_MULTIPLIER = 4.0;
 
-// vehicle impediment
-static constexpr int IMPEDIMENT_MOBILE_TURN_RANGE = 2;
-static constexpr double IMPEDIMENT_HOSTILE = 10.0;
-static constexpr double IMPEDIMENT_NEUTRAL = 5.0;
+// impediment: what the unfriendly bases and units add to the travel time estimates, see populateImpedimentField
+// standing obstacle (base, unit in a base or bunker, crawler, fungal tower):
+// turns of a one tile per turn unit to pass its tile
+static constexpr double IMPEDIMENT_STANDING_TURNS = 30.0;
+// turns to move from one tile of its zone of control to another: the way around is a tile or two longer
+// the price of the tile itself here makes the time of a walk jump by tens of turns as the walker moves
+static constexpr double IMPEDIMENT_STANDING_ZOC_TURNS = 1.0;
+// moves a land tile owned by a faction at war with the walking one adds to its cost:
+// a walk into enemy land takes 1.3 to 2 times longer than the terrain alone tells
+// the player faction takes the longer end for its own units and the shorter end for the units of the others
+static constexpr double IMPEDIMENT_HOSTILE_LAND = 1.0;
+static constexpr double IMPEDIMENT_APPROACH_HOSTILE_LAND = 0.5;
+// turns a tile costs where one blocker closes the way, and the range a way around is looked for in
+static constexpr double IMPEDIMENT_CUT_TURNS = 20.0;
+static constexpr int IMPEDIMENT_CUT_RANGE = 5;
+// a unit is taken to hold a passage narrow by the terrain alone with this weight:
+// a stray one outside friendly territory, a defender in the territory of a faction at war with the player faction
+static constexpr double IMPEDIMENT_CUT_RISK = 0.15;
+static constexpr double IMPEDIMENT_HOSTILE_CUT_RISK = 1.0;
+// screen cells: the land tiles within this range of a player faction base, each to the nearest base
+static constexpr int IMPEDIMENT_SCREEN_RANGE = 3;
 
-static constexpr double A_TRAVEL_TIME_THRESHOLD = 10.0;
+// A* refines the landmark time of a player faction unit below this many turns
+// above it the landmark time stands: it reads a little short, and A* for the longer trips costs much of the turn time
+static constexpr double A_TRAVEL_TIME_THRESHOLD = 5.0;
+// the same for the other factions
+static constexpr double A_APPROACH_TIME_THRESHOLD = 5.0;
+// A* guesses the way left on land at this many road steps for a tile:
+// the time found is never above this many times the best one, and the fewer the steps the wider the search
+static constexpr double A_GUESS_ROAD_STEPS = 2.0;
+// a land vehicle goes by sea within its landmass when walking takes this many times longer:
+// the two times are estimates, a small difference between them means nothing
+static constexpr double FERRY_ADVANTAGE = 1.5;
 
 /// Route node for A* path search algorithm.
 struct ANode
@@ -86,12 +114,55 @@ struct LandLandmark
 };
 
 /**
-Generic factions geographical data.
+Impediment field of the unfriendly bases and units, in movement points.
 */
-struct FactionMovementInfo
+struct ImpedimentField
 {
-	// impediments
-	std::vector<double> impediments;
+	// [tileIndex] = movement points; a step takes the mean of its two ends
+	std::vector<double> costs;
+	// [tileIndex] = the tile is in the zone of control of a standing unfriendly unit
+	std::vector<char> standingZocs;
+	// movement points of a step from one such tile to another
+	double standingZocCost = 0.0;
+	// [tileIndex] = the player faction base whose screen cell holds the tile, -1: none; empty: the field has no screen cells
+	std::vector<int> screenCells;
+	// movement points of a step into or out of a screen cell: half the fee of passing the base
+	double screenCellBorderCost = 0.0;
+
+	double getStepCost(int tileIndex1, int tileIndex2) const
+	{
+		return
+			0.5 * (costs[tileIndex1] + costs[tileIndex2])
+			+ (standingZocs[tileIndex1] && standingZocs[tileIndex2] ? standingZocCost : 0.0)
+			+ getScreenCellBorderCost(tileIndex1, tileIndex2)
+		;
+	}
+
+	double getScreenCellBorderCost(int tileIndex1, int tileIndex2) const
+	{
+		if (screenCells.empty())
+			return 0.0;
+
+		int cell1 = screenCells[tileIndex1];
+		int cell2 = screenCells[tileIndex2];
+
+		if (cell1 == cell2)
+			return 0.0;
+
+		return static_cast<double>((cell1 != -1 ? 1 : 0) + (cell2 != -1 ? 1 : 0)) * screenCellBorderCost;
+
+	}
+
+};
+
+/**
+The map data the travel times of one faction are found from, as that faction sees the map.
+The landmarks and A* read one of these and do not know whose it is.
+*/
+struct RouteMap
+{
+	// impediment field of the unfriendly bases and units
+	ImpedimentField impediments;
 	
 	// airbases
 	std::vector<MAP *> airbases;
@@ -99,17 +170,17 @@ struct FactionMovementInfo
 	// [chassisId][speed][tileIndex] = clusterIndex
 	robin_hood::unordered_flat_map<int, robin_hood::unordered_flat_map<int, std::vector<int>>> airClusters;
 	
-	// seaTransportWaitTimes
+	// the time until a transport can be at the tile; unfriendly units slow a transport down, they do not stop it
 	// [tileIndex] = waitTime
 	std::vector<double> seaTransportWaitTimes;
 	
-	// sea combat clusters
+	// the seas by the terrain; a friendly port is a part of its sea
 	// [tileIndex] = clusterIndex
-	std::vector<int> seaCombatClusters;
+	std::vector<int> seaClusters;
 	
-	// land combat clusters
+	// the landmasses joined across the seas the faction's transports can get to
 	// [tileIndex] = clusterIndex
-	std::vector<int> landCombatClusters;
+	std::vector<int> landTransportedClusters;
 	
 	// seaLandmarks
 	// [movementTypeIndex][landmarkIndex]
@@ -122,25 +193,34 @@ struct FactionMovementInfo
 };
 
 /**
-Player faction geographical data.
+Other faction movement data: how soon its units can be at our places, as that faction sees the map this turn.
+*/
+struct OtherFactionMovementInfo
+{
+	RouteMap routeMap;
+	
+};
+
+/**
+Player faction movement data: where to send our vehicles and what to build.
 */
 struct PlayerFactionMovementInfo
 {
-	// sea clusters
-	// [tileIndex] = clusterIndex
-	std::vector<int> seaClusters;
+	RouteMap routeMap;
+	
+	// the count of the seas and their areas
 	std::map<int, int> seaClusterAreas;
 	int seaClusterCount;
 	
-	// land clusters
+	// the landmasses by the terrain
 	// [tileIndex] = clusterIndex
 	std::vector<int> landClusters;
 	std::map<int, int> landClusterAreas;
 	int landClusterCount;
 	
-	// land clusters spanned across transportable oceans
-	// [tileIndex] = clusterIndex
-	std::vector<int> landTransportedClusters;
+	// the landmarks over the land alone: the time of walking, with no transport
+	// [basic movementTypeIndex][landmarkIndex]
+	std::array<std::vector<LandLandmark>, BASIC_LAND_MOVEMENT_TYPE_COUNT> landOnlyLandmarks;
 	
 	// transfers to connected sea transport cluster
 	// [landClusterIndex][seaClusterIndex][transferIndex] = transfer
@@ -166,45 +246,48 @@ void precomputeRouteData();
 // faction movement data
 // ==================================================
 
-void populateImpediments(int factionId);
+void populatePlayerFactionImpediments();
+void populateOtherFactionImpediments(int factionId);
 void populateAirbases(int factionId);
 MAP *getNearestAirbase(int factionId, MAP const *tile);
 void populateUnitAirClusters(int factionId, int chassisId, int unitSpeed);
 void populateSeaTransportWaitTimes(int factionId);
-void populateSeaCombatClusters(int factionId);
-void populateLandCombatClusters(int factionId);
+void populateSeaClusters(int factionId);
+void populateLandTransportedClusters(int factionId);
 void populateSeaLandmarks(int factionId);
 void populateLandLandmarks(int factionId);
 
-void populateSeaClusters(int factionId);
+void populateSeaClusterAreas();
 void populateLandClusters();
-void populateLandTransportedClusters();
+void populateLandOnlyLandmarks();
 void populateTransfers(int factionId);
 
 void populateSharedSeas();
 
 // ==================================================
-// Landmark travel time finding algorithm
+// Travel time
 // ==================================================
+
+/*
+All travel times are in turns and are found in one way (getRouteTravelTime), for the player faction
+and for the other ones, each over its own map data.
+Unfriendly units never close a way: they price it. INF: there is no way by the terrain, the transports or the airbases.
+A surface unit going to a base or a unit unfriendly to it comes next to it, where it can attack from.
+ApproachTime takes the nominal speed of the unit, TravelTime the given one (a damaged vehicle is slower).
+*/
 
 double getVehicleApproachTime(int vehicleId, MAP const *dst);
 double getVehicleApproachTime(int vehicleId, MAP const *org, MAP const *dst);
 double getUnitApproachTime(int factionId, int unitId, MAP const* org, MAP const* dst);
-double getGravshipTravelTime(int vechicleSpeed, MAP const* org, MAP const* dst);
-double getRangedAirTravelTime(int factionId, int chassisId, int unitSpeed, MAP const* org, MAP const* dst);
-double getSeaLApproachTime(int factionId, MovementType movementType, int unitSpeed, MAP const* org, MAP const* dst);
-double getLandLApproachTime(int factionId, MovementType movementType, int unitSpeed, MAP const* org, MAP const* dst);
-double getLandLMovementCost(int factionId, MovementType movementType, MAP *org, MAP *dst);
 
-double getUnitTravelTime(int factionId, int unitId, int unitSpeed, MAP const* org, MAP const* dst, bool attack);
-double getVehicleTravelTime(int vehicleId, MAP const *org, MAP const *dst, bool attack);
-double getVehicleTravelTime(int vehicleId, MAP const* dst, bool attack);
+double getUnitTravelTime(int factionId, int unitId, int unitSpeed, MAP const* org, MAP const* dst);
+double getVehicleTravelTime(int vehicleId, MAP const *org, MAP const *dst);
+double getVehicleTravelTime(int vehicleId, MAP const* dst);
 
-// ==================================================
-// A* path finding algorithm
-// ==================================================
+// the time of walking alone, for the land units of the player faction; INF also when it is longer than maxTime
+double getUnitLandTravelTime(int unitId, int unitSpeed, MAP const* org, MAP const* dst, double maxTime);
+double getVehicleLandTravelTime(int vehicleId, MAP const* dst, double maxTime);
 
-double getATravelTime(MovementType movementType, int vehicleSpeed, MAP const* org, MAP const* dst, bool attack);
 //double getUnitATravelTime(int unitId, int speed, MAP *org, MAP *dst, bool attackDestination);
 //double getUnitATravelTime(int unitId, MAP *org, MAP *dst, bool attackDestination);
 //double getSeaUnitATravelTime(int unitId, int speed, MAP *org, MAP *dst, bool attackDestination);
@@ -264,10 +347,6 @@ bool isMeleeAttackableFromLandTransportedCluster(MAP const* org, MAP const* trg)
 bool isVehicleMeleeAttackableFromLandTransportedCluster(int vehicleId, MAP const* trg);
 bool isArtilleryAttackableFromLandTransportedCluster(MAP const* origin, MAP const* target);
 bool isVehicleArtilleryAttackableFromLandTransportedCluster(int vehicleId, MAP const* trg);
-int getSeaCombatCluster(MAP const* tile);
-bool isSameSeaCombatCluster(MAP const* tile1, MAP const* tile2);
-int getLandCombatCluster(MAP const* tile);
-bool isSameLandCombatCluster(MAP const* tile1, MAP const* tile2);
 
 std::vector<Transfer> &getTransfers(int landCluster, int seaCluster);
 std::vector<Transfer> &getOceanBaseTransfers(MAP  *baseTile);
@@ -280,12 +359,12 @@ robin_hood::unordered_flat_set<int> &getFirstConnectedClusters(MAP  *org, MAP  *
 int getEnemyAirCluster(int factionId, int chassisId, int speed, MAP const *tile);
 bool isSameEnemyAirCluster(int factionId, int chassisId, int speed, MAP const *tile1, MAP const *tile2);
 bool isSameEnemyAirCluster(int vehicleId, MAP const *tile2);
-int getEnemySeaCombatCluster(int factionId, MAP const *tile);
-bool isSameEnemySeaCombatCluster(int factionId, MAP const *tile1, MAP const *tile2);
-bool isSameEnemySeaCombatCluster(int vehicleId, MAP const *tile2);
-int getEnemyLandCombatCluster(int factionId, MAP const *tile);
-bool isSameEnemyLandCombatCluster(int factionId, MAP const *tile1, MAP const *tile2);
-bool isSameEnemyLandCombatCluster(int vehicleId, MAP const *tile2);
+int getEnemySeaCluster(int factionId, MAP const *tile);
+bool isSameEnemySeaCluster(int factionId, MAP const *tile1, MAP const *tile2);
+bool isSameEnemySeaCluster(int vehicleId, MAP const *tile2);
+int getEnemyLandTransportedCluster(int factionId, MAP const *tile);
+bool isSameEnemyLandTransportedCluster(int factionId, MAP const *tile1, MAP const *tile2);
+bool isSameEnemyLandTransportedCluster(int vehicleId, MAP const *tile2);
 int getCluster(MAP const* tile);
 int getVehicleCluster(int vehicleId);
 

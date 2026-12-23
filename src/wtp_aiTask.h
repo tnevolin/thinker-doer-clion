@@ -13,14 +13,13 @@ enum TaskType
 	TT_UNLOAD,					//  6
 	TT_UNBOARD,					//  7
 	TT_TERRAFORM,				//  8
-	TT_ORDER,					//  9
-	TT_HOLD,					// 10
-	TT_ALERT,					// 11
-	TT_MOVE,					// 12
-	TT_ARTIFACT_CONTRIBUTE,		// 13
-	TT_MELEE_ATTACK,			// 14
-	TT_ARTILLERY_ATTACK,		// 15
-	TT_CONVOY,					// 16
+	TT_HOLD,					//  9
+	TT_ALERT,					// 10
+	TT_MOVE,					// 11
+	TT_ARTIFACT_CONTRIBUTE,		// 12
+	TT_MELEE_ATTACK,			// 13
+	TT_ARTILLERY_ATTACK,		// 14
+	TT_CONVOY,					// 15
 };
 
 struct Task;
@@ -48,8 +47,10 @@ struct Task
 	bool pod = false;
 	// planning: the task occupies the vehicle to the end of the turn, so the tasks below it in the pool are never reached
 	bool terminal = false;
-	// planning: a multi turn movement that the transit translates into the movement, boarding or unboarding the vehicle actually does
+	// planning: a multi turn movement
 	bool remote = false;
+	// planning: the transit translates the task after the selection into the movement, boarding or unboarding the vehicle actually does
+	bool transit = false;
 
 	Task(int _vehicleId, TaskType _type, MAP const *_destination, MAP const *_attackTarget, int _parameter);
 	Task(int _vehicleId, TaskType _type, MAP const *_destination, MAP const *_attackTarget);
@@ -87,7 +88,6 @@ struct Task
 	int executeUnload(int vehicleId);
 	int executeUnboard(int vehicleId);
 	int executeTerraformingAction(int vehicleId);
-	int executeOrder(int vehicleId);
 	int executeHold(int vehicleId);
 	int executeAlert(int vehicleId);
 	int executeMove(int vehicleId);

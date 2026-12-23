@@ -1014,7 +1014,14 @@ int __cdecl action_airdrop(int veh_id, int tx, int ty, int flags) {
         return 0;
     }
     int veh_owner = sq->veh_who();
+    // [WTP]
+    // a tile with only own and pact units is empty, in an enemy base too, where the tile owner is the base owner
+    /*
     if (veh_owner >= 0 && veh_owner != faction_id && !(plr->diplo_status[veh_owner] & DIPLO_PACT)) {
+    */
+    if (veh_owner >= 0 && veh_owner != faction_id && !(plr->diplo_status[veh_owner] & DIPLO_PACT)
+    && non_pact_unit_at(tx, ty, faction_id)) {
+    //
         if ((*VehAttackFlags & 1) && faction_id == player_id) {
             NetMsg_pop(NetMsg, "DROPUNIT", -5000, 0, image_drop);
         }
@@ -1211,6 +1218,7 @@ void __cdecl action_arty(net_int_t veh_id, int tx, int ty) {
         const int range = arty_range(veh->unit_id);
         if (map_range(veh->x, veh->y, tx, ty) <= range) {
             int tgt_veh_id = stack_fix(veh_at(tx, ty));
+            tgt_veh_id = stack_attack_target(tgt_veh_id, veh->faction_id); // [WTP]
             if (tgt_veh_id >= 0) {
                 VEH* tgt = &Vehs[tgt_veh_id];
                 if (veh->faction_id != tgt->faction_id
@@ -1953,6 +1961,7 @@ int __cdecl order_veh(int veh_id, int offset, int flag) {
     }
     tgt_region = tgt_sq->region;
     stack_veh_id = stack_fix(veh_at(tgt_x, tgt_y));
+    stack_veh_id = stack_attack_target(stack_veh_id, veh_fc_id); // [WTP]
     base_id = base_at(tgt_x, tgt_y);
     if (base_id < 0) {
         if (stack_veh_id < 0) {
@@ -2395,11 +2404,25 @@ MOV_SPOT:
         if (stack_veh_id < 0) {
             goto MOV_NAVAL;
         }
+        // [WTP]
+        // the units of the tile decide whether this is an attack: a tile with only own and pact units is empty,
+        // so an enemy base holding nobody else is entered and captured
+        /*
         if (!(Vehs[stack_veh_id].flags & VFLAG_INVISIBLE)
         && (veh_fc_id == tgt_fc_id || (Factions[veh_fc_id].diplo_status[tgt_fc_id] & DIPLO_PACT
         && (Vehs[veh_id].plan() != PLAN_PROBE || !(Vehs[veh_id].flags & VFLAG_PROBE_PACT_OPERATIONS))))) {
             goto MOV_NAVAL;
         }
+        */
+        {
+            int stack_fc_id = Vehs[stack_veh_id].faction_id;
+            if (!(Vehs[stack_veh_id].flags & VFLAG_INVISIBLE)
+            && (veh_fc_id == stack_fc_id || (has_pact(veh_fc_id, stack_fc_id)
+            && (Vehs[veh_id].plan() != PLAN_PROBE || !(Vehs[veh_id].flags & VFLAG_PROBE_PACT_OPERATIONS))))) {
+                goto MOV_NAVAL;
+            }
+        }
+        //
         if (move_probe) {
             goto MOV_END;
         }

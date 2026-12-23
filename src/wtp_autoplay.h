@@ -7,7 +7,7 @@
 /*
 Autoplay (programmatic) mode.
 
-Started from the command line: terranx_mod.exe -autoplay [-turns N] [-stats file.csv] [-savegame file.sav] [-journal file.tsv] [-keepdraw] [-set name=value ...] save.sav
+Started from the command line: terranx_mod.exe -autoplay [-turns N] [-stats file.csv] [-savegame file.sav] [-checkpoint N] [-journal file.tsv] [-keepdraw] [-set name=value ...] save.sav
 The save is loaded as usual, then every faction (including the one that was human in the save)
 is played by the AI. No human input is requested. After the requested number of turns
 the game exits.
@@ -15,6 +15,9 @@ the game exits.
 Statistics are collected in memory (FactionStats) and converted to a single number (positionScore).
 The score of every faction is appended to autoplay.log after each round.
 A CSV with all collected values is written only when -stats is given.
+-checkpoint N writes a playable save every N rounds to saves/checkpoint/<run name>_T<turn>.SAV, so that a problem seen
+late in a long game can be replayed from a turn shortly before it. The run name is the journal file name, else the
+-savegame file name, else "autoplay": runs with the same name overwrite each other's checkpoints.
 -journal writes what the factions did, for reviewing AI decisions: one tab-separated record per faction (F: social engineering,
 energy allocation, research, treaties), base (B: what it builds), vehicle (V: order and destination) after every round,
 and a map of the land tiles (M) at the start, every 50 rounds and at the end.
@@ -128,6 +131,8 @@ struct AutoplayState
 	std::string statsPath;
 	// optional save written when autoplay ends, with the human control and watched faction of the loaded save; empty = none
 	std::string savePath;
+	// write a checkpoint save every this many rounds; 0 = none
+	int checkpointInterval = 0;
 	// optional tab-separated journal of faction, base and vehicle states after every round; empty = not written
 	std::string journalPath;
 	// write the defense experiment to the journal (E records)
@@ -161,7 +166,17 @@ bool autoplay_journal_wanted();
 void autoplay_journal_production(int baseId, int currentChoice, int currentBuildTime, int developmentScale, bool override, int choice,
 	const int* items, const double* priorities, int count);
 // the threat evaluation of one base (defense computation check)
-void autoplay_journal_defend(int baseId, int attackerKinds, double attackerPower, int defenders, bool sufficient, int probeUnitId, double probeEfficiency);
+// threatMultiple: the multiple of the expected threat the present defense holds
+// referenceThreatMultiple: the same for one reference defender alone (probeUnitId); the real attacks on the base are measured against it
+void autoplay_journal_defend(int baseId, int attackerKinds, double attackerPower, int defenders, bool sufficient, int probeUnitId, double probeEfficiency,
+	double threatMultiple, double referenceThreatMultiple);
+// the raw expected attacker count of one defended location (before the threat shape) by the approach time of the attackers:
+// bands up to 1, 3, 8 turns and beyond; count is the whole raw count, the aliens and the hostility cap included
+void autoplay_journal_threat(int factionId, int x, int y, double const *bands, double count);
+// one enemy vehicle counted as an attacker of our defended locations: how many locations, its counts summed and its largest count
+void autoplay_journal_threat_attacker(int factionId, int vehicleId, int locations, double countSum, double countMax);
+// one enemy vehicle counted at one defended location: its approach time there and its raw count
+void autoplay_journal_threat_pair(int factionId, int vehicleId, int x, int y, double approachTime, double count);
 // a bunker cleared by a former because its gain is not positive
 void autoplay_journal_bunker_removed(int factionId, int tileOwner, int x, int y, double gain);
 // a vehicle assigned to a request (type "defend", "pod", "capture", "repair", "attack"); the vehicle is not moved yet
@@ -173,6 +188,8 @@ void autoplay_journal_target(int factionId, int x, int y, int baseId, int defend
 void autoplay_journal_unfulfilled(int factionId, char const* type, int requestX, int requestY, double gain);
 // a transit request of a land passenger waiting for a sea transport: passenger class, pickup and destination, task priority; transportId is -1 when no transport is assigned
 void autoplay_journal_transit(int vehicleId, char const* passengerClass, int originX, int originY, int destinationX, int destinationY, double priority, int transportId);
+// a passenger put aboard a sea transport or ashore from it, by the transport or by the passenger itself
+void autoplay_journal_transfer(int passengerVehicleId, int seaTransportVehicleId, bool boarding, bool byTransport);
 // a Thinker garrison decision for a vehicle without a WTP task: kind 0 stays at its base, kind 1 moves to another base
 void autoplay_journal_garrison(int vehicleId, int kind, int destinationX, int destinationY);
 // one row of the defense experiment: candidate efficiency for the given attacker artillery share, bombardment rounds and defenders

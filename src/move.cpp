@@ -316,6 +316,22 @@ static double battle_priority(int veh_id_atk, int veh_id_def, int dist, int move
     return v3;
 }
 
+// [WTP]
+// A unit moving to a tile attacks whoever is there. The AI heads for an enemy base only if nobody but own and pact
+// units is there or an enemy is among those there: otherwise the move would start a war.
+static bool is_base_enterable(int x, int y, int faction_id) {
+    if (!non_pact_unit_at(x, y, faction_id)) {
+        return true;
+    }
+    for (int i = veh_top(veh_at(x, y)); i >= 0; i = Vehs[i].next_veh_id_stack) {
+        if (is_attack_hostile(faction_id, Vehs[i].faction_id)) {
+            return true;
+        }
+    }
+    return false;
+}
+//
+
 int choose_defender(int x, int y, int veh_id_atk, MAP* sq) {
     int faction_id = Vehs[veh_id_atk].faction_id;
     int veh_id_def = -1;
@@ -334,7 +350,13 @@ int choose_defender(int x, int y, int veh_id_atk, MAP* sq) {
         return -1;
     }
     veh_id_def = mod_best_defender(veh_id_def, veh_id_atk, 0);
+    // [WTP]
+    // a base of an enemy can hold units of a faction there is no war with: they are not a target
+    /*
     if (veh_id_def >= 0 && !is_base && !at_war(faction_id, Vehs[veh_id_def].faction_id)) {
+    */
+    if (veh_id_def >= 0 && !at_war(faction_id, Vehs[veh_id_def].faction_id)) {
+    //
         return -1;
     }
     return veh_id_def;
@@ -2613,7 +2635,13 @@ int trans_move(const int id) {
         if (!own_base && ts.dist <= atk_dist && is_ocean(sq)) {
             bool to_enemy = at_war(veh->faction_id, sq->owner);
             int id2;
+            // [WTP]
+            // a base holding only pact units is undefended
+            /*
             if (to_base && to_enemy && sq->veh_who() < 0
+            */
+            if (to_base && to_enemy && !non_pact_unit_at(ts.rx, ts.ry, veh->faction_id)
+            //
             && mp.target < 2 + random(16)) {
                 px = ts.rx;
                 py = ts.ry;
@@ -2932,7 +2960,13 @@ int airdrop_move(const int id) {
                     best_score = score;
                 }
             }
+            // [WTP]
+            // a base holding only pact units is undefended
+            /*
             else if (allow_attack && veh_who(base->x, base->y) < 0
+            */
+            else if (allow_attack && !non_pact_unit_at(base->x, base->y, faction_id)
+            //
             && base_range < 8 + 2*mapdata[{base->x, base->y}].unit_near
             && (base_range < 8 || sq->is_visible(faction_id))) {
                 // Prioritize closest undefended enemy bases
@@ -3064,6 +3098,13 @@ int combat_move(const int id) {
                 && !allow_probe(faction_id, sq->owner, is_enhanced)) {
                     keep_order = false;
                 }
+                // [WTP]
+                // the enemies of an enemy base the unit is heading for may be gone
+                else if (combat && !veh->is_probe() && sq->is_base() && at_war(faction_id, sq->owner)
+                && !is_base_enterable(veh->waypoint_x[0], veh->waypoint_y[0], faction_id)) {
+                    keep_order = false;
+                }
+                //
                 else if (combat && !sq->is_base()
                 && map_range(veh->x, veh->y, veh->waypoint_x[0], veh->waypoint_y[0]) < 4
                 && !allow_combat(veh->waypoint_x[0], veh->waypoint_y[0], faction_id, sq)) {
@@ -3170,8 +3211,15 @@ int combat_move(const int id) {
         else if (missile || base_only || hold_tile) {
             continue;
         }
+        // [WTP]
+        // a base holding only pact units is undefended
+        /*
         else if (gravship && sq->is_base() && at_war(faction_id, sq->owner)
         && sq->veh_who() < 0 && mp.target < 2 + random(16)) {
+        */
+        else if (gravship && sq->is_base() && at_war(faction_id, sq->owner)
+        && !non_pact_unit_at(ts.rx, ts.ry, faction_id) && mp.target < 2 + random(16)) {
+        //
             return set_move_to(id, ts.rx, ts.ry);
         }
         else if (tx < 0 && mapnodes.count({ts.rx, ts.ry, NODE_COMBAT_PATROL})
@@ -3234,7 +3282,7 @@ int combat_move(const int id) {
             }
 
         } else if (to_base && at_war(faction_id, sq->owner)
-        && sq->veh_who() < 0 && (triad == TRIAD_SEA) == is_ocean(sq)
+        && !non_pact_unit_at(ts.rx, ts.ry, faction_id) && (triad == TRIAD_SEA) == is_ocean(sq) // [WTP] pact units do not defend
         && mp.target < 2 + random(16)) {
             return set_move_to(id, ts.rx, ts.ry);
 
@@ -3599,7 +3647,8 @@ int combat_move(const int id) {
                 return set_move_to(id, ts.rx, ts.ry);
             }
         } else if (!defend && (combat || veh->is_probe())
-        && allow_attack(faction_id, sq->owner, veh->is_probe(), is_enhanced)) {
+        && allow_attack(faction_id, sq->owner, veh->is_probe(), is_enhanced)
+        && (veh->is_probe() || is_base_enterable(ts.rx, ts.ry, faction_id))) { // [WTP]
             assert(sq->owner != faction_id);
             if (tx < 0) {
                 max_dist = ts.dist + tolerance;

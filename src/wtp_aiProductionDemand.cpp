@@ -6,7 +6,8 @@
 Estimates the demand the combat vehicles leave to the production: the attack targets and the pods nobody is going to take.
 The pools of the vehicles are not exclusive, so there is no fact about who attacks what: the demand is an estimate.
 Every vehicle that does not defend takes its best option, the best vehicle first:
-a pod is taken by one vehicle, an attack takes its share of the target value and the vehicles after it see the rest.
+a pod is taken by one vehicle, an attack is taken while its target needs damage and counts its expected damage in (as in the assignment).
+A target that still needs damage is left to the production with the part of its value that is not covered.
 It is an estimate only: it neither limits nor orders the tasks of the vehicles.
 The result is in aiData.production: the attack requests and the pod requests left.
 */
@@ -15,24 +16,27 @@ void estimateProductionDemand(std::vector<CombatOption> const &options, robin_ho
 	std::vector<PodRequest> &podRequests = aiData.production.podRequests;
 	aiData.production.attackRequests.clear();
 
-	robin_hood::unordered_flat_map<MAP const *, double> remainingTargetGains;
+	robin_hood::unordered_flat_map<MAP const *, TargetDamage> targetDamages;
 
 	for (AttackTarget const &attackTarget : aiData.attackTargets)
 	{
-		remainingTargetGains[attackTarget.tile] = attackTarget.getCombatValue();
+		targetDamages.emplace(attackTarget.tile, TargetDamage(attackTarget));
 	}
 
 	robin_hood::unordered_flat_set<PodRequest const *> assignedPodRequests;
 	robin_hood::unordered_flat_set<int> estimatedVehicleIds = defenderVehicleIds;
 
-	// a pod and a repair are valued as the assignment valued them, an attack by what is left of the target
+	// a pod and a repair are valued as the assignment valued them, an attack without the stickiness bonus and only while its target needs damage
 
 	auto getEstimateGain = [&](CombatOption const &option)
 	{
 		if (option.attackedTarget == nullptr)
 			return option.gain;
 
-		return (std::min(option.attackValue, remainingTargetGains.at(option.attackedTarget->tile)) - option.attackLoss) * option.travelTimeCoefficient;
+		if (!targetDamages.at(option.attackedTarget->tile).isNeeded(option))
+			return 0.0;
+
+		return (option.attackValue - option.attackLoss) * option.travelTimeCoefficient;
 
 	};
 
@@ -70,22 +74,22 @@ void estimateProductionDemand(std::vector<CombatOption> const &options, robin_ho
 		}
 		else if (bestOption->attackedTarget != nullptr)
 		{
-			double &remainingTargetGain = remainingTargetGains.at(bestOption->attackedTarget->tile);
-			remainingTargetGain = std::max(0.0, remainingTargetGain - bestOption->attackValue);
+			targetDamages.at(bestOption->attackedTarget->tile).take(*bestOption);
 		}
 
 	}
 
-	// keep the attack targets not sufficiently attacked for the production: the value left after the vehicles took their share
+	// keep the attack targets that still need damage for the production: the part of the value the vehicles do not cover
 
 	for (AttackTarget const &attackTarget : aiData.attackTargets)
 	{
-		double remainingTargetGain = remainingTargetGains.at(attackTarget.tile);
+		double requiredDamage = attackTarget.getRequiredDamage();
+		double remainingDamage = targetDamages.at(attackTarget.tile).remaining;
 
-		if (remainingTargetGain > 0.0)
-		{
-			aiData.production.attackRequests.push_back({attackTarget, remainingTargetGain});
-		}
+		if (requiredDamage <= 0.0 || remainingDamage <= 0.0)
+			continue;
+
+		aiData.production.attackRequests.push_back({attackTarget, attackTarget.getCombatValue() * remainingDamage / requiredDamage});
 
 	}
 

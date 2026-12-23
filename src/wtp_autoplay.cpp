@@ -748,6 +748,42 @@ K	turn faction identity name | kind (melee/fire) x y | target x y | result | def
 */
 static FILE* journalFile = nullptr;
 
+/*
+The latest threat evaluation of every base tile, kept for the real attacks that follow it.
+*/
+struct JournalBaseReference
+{
+	int turn;
+	int factionId;
+	int unitId;
+	double threatMultiple;
+	double referenceThreatMultiple;
+};
+
+static std::map<std::pair<int, int>, JournalBaseReference> journalBaseReferences;
+
+/*
+A real attack on a base tile in this round: the attacker as it was before the combat and the evaluation of the base before the attack.
+*/
+struct JournalBaseAttack
+{
+	int x;
+	int y;
+	int ownerFactionId;
+	bool hasReference;
+	JournalBaseReference reference;
+	int attackerFactionId;
+	int unitId;
+	double health;
+	double morale;
+	int pad0;
+};
+
+static std::vector<JournalBaseAttack> journalBaseAttacks;
+
+// the defenders standing at an attacked base before the first attack on it in this round
+static std::map<std::pair<int, int>, std::vector<DefendDataDefender>> journalBaseGarrisons;
+
 static const char* socialName(int category, int model)
 {
 	if (category < 0 || category > 3 || model < 0 || model > 3)
@@ -918,6 +954,68 @@ static void recordJournal()
 
 	}
 
+	// the real assaults on bases this round: every attacking vehicle once, against the reference defender of the base
+	// E row: turn, owner before the attack, x, y, attacking vehicles, first attacker faction, evaluation turn,
+	// threat multiple of the present defense and of the reference defender against the expected threat,
+	// threat multiple of the reference defender against the real attackers, owner at the end of the round (-1 = destroyed),
+	// garrison size before the first attack, threat multiple of that garrison against the real attackers of the round
+
+	std::map<std::pair<int, int>, std::vector<JournalBaseAttack const*>> baseAttacks;
+
+	for (JournalBaseAttack const& attack : journalBaseAttacks)
+	{
+		baseAttacks[{attack.x, attack.y}].push_back(&attack);
+	}
+
+	// the threat simulation needs the AI tile data, which only exists after a WTP faction moved
+
+	if (aiData.tileInfos.empty())
+	{
+		baseAttacks.clear();
+	}
+
+	for (auto const& [location, attacks] : baseAttacks)
+	{
+		JournalBaseAttack const& first = *attacks.front();
+
+		DefendData defendData(getMapTile(location.first, location.second), 0.0);
+		std::vector<int> attackerPad0s;
+
+		for (JournalBaseAttack const* attack : attacks)
+		{
+			if (std::find(attackerPad0s.begin(), attackerPad0s.end(), attack->pad0) != attackerPad0s.end())
+				continue;
+			attackerPad0s.push_back(attack->pad0);
+			defendData.addAttackerUnit(attack->attackerFactionId, attack->unitId, 1.0, attack->health, attack->morale);
+		}
+
+		double realThreatMultiple = -1.0;
+
+		if (first.hasReference && first.reference.unitId >= 0)
+		{
+			defendData.addDefenderUnit(first.reference.factionId, first.reference.unitId, 1.0);
+			realThreatMultiple = defendData.getPresentThreatMultiple();
+		}
+
+		DefendData garrisonData(getMapTile(location.first, location.second), 0.0);
+		garrisonData.attackers = defendData.attackers;
+		std::vector<DefendDataDefender> const &garrison = journalBaseGarrisons[location];
+		garrisonData.defenders = garrison;
+		double garrisonThreatMultiple = garrisonData.getPresentThreatMultiple();
+
+		int baseId = base_at(location.first, location.second);
+		int ownerNow = (baseId >= 0 ? Bases[baseId].faction_id : -1);
+
+		fprintf(journalFile, "E\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%.4f\t%.4f\t%.4f\t%d\t%d\t%.4f\n",
+			turn, first.ownerFactionId, location.first, location.second, static_cast<int>(attackerPad0s.size()), first.attackerFactionId,
+			first.reference.turn, first.reference.threatMultiple, first.reference.referenceThreatMultiple, realThreatMultiple, ownerNow,
+			static_cast<int>(garrison.size()), garrisonThreatMultiple);
+
+	}
+
+	journalBaseAttacks.clear();
+	journalBaseGarrisons.clear();
+
 	fflush(journalFile);
 }
 
@@ -941,15 +1039,19 @@ void autoplay_journal_production(int baseId, int currentChoice, int currentBuild
 	fprintf(journalFile, "\n");
 }
 
-void autoplay_journal_defend(int baseId, int attackerKinds, double attackerPower, int defenders, bool sufficient, int probeUnitId, double probeEfficiency)
+void autoplay_journal_defend(int baseId, int attackerKinds, double attackerPower, int defenders, bool sufficient, int probeUnitId, double probeEfficiency,
+	double threatMultiple, double referenceThreatMultiple)
 {
 	if (!journalFile)
 		return;
 
 	BASE* base = &Bases[baseId];
-	fprintf(journalFile, "T\t%d\t%d\t%d\t%s\t%d\t%.4f\t%d\t%d\t%s\t%.4f\n",
+	fprintf(journalFile, "T\t%d\t%d\t%d\t%s\t%d\t%.4f\t%d\t%d\t%s\t%.4f\t%.4f\t%.4f\n",
 		*CurrentTurn, base->faction_id, baseId, base->name, attackerKinds, attackerPower, defenders, sufficient ? 1 : 0,
-		probeUnitId >= 0 ? Units[probeUnitId].name : "-", probeEfficiency);
+		probeUnitId >= 0 ? Units[probeUnitId].name : "-", probeEfficiency, threatMultiple, referenceThreatMultiple);
+
+	journalBaseReferences[{base->x, base->y}] = {*CurrentTurn, base->faction_id, probeUnitId, threatMultiple, referenceThreatMultiple};
+
 }
 
 void autoplay_journal_bunker_removed(int factionId, int tileOwner, int x, int y, double gain)
@@ -958,6 +1060,32 @@ void autoplay_journal_bunker_removed(int factionId, int tileOwner, int x, int y,
 		return;
 
 	fprintf(journalFile, "X\t%d\t%d\t%d\t%d\t%d\t%.4f\n", *CurrentTurn, factionId, tileOwner, x, y, gain);
+}
+
+void autoplay_journal_threat(int factionId, int x, int y, double const *bands, double count)
+{
+	if (!journalFile)
+		return;
+
+	fprintf(journalFile, "N\t%d\t%d\t%d\t%d\t%.4f\t%.4f\t%.4f\t%.4f\t%.4f\n", *CurrentTurn, factionId, x, y, bands[0], bands[1], bands[2], bands[3], count);
+}
+
+void autoplay_journal_threat_attacker(int factionId, int vehicleId, int locations, double countSum, double countMax)
+{
+	if (!journalFile)
+		return;
+
+	VEH* vehicle = &Vehs[vehicleId];
+	fprintf(journalFile, "Y\t%d\t%d\t%d\t%d\t%s\t%d\t%d\t%d\t%.4f\t%.4f\n", *CurrentTurn, factionId, vehicle->faction_id, vehicle->pad_0, vehicle->name(), vehicle->x, vehicle->y, locations, countSum, countMax);
+}
+
+void autoplay_journal_threat_pair(int factionId, int vehicleId, int x, int y, double approachTime, double count)
+{
+	if (!journalFile)
+		return;
+
+	VEH* vehicle = &Vehs[vehicleId];
+	fprintf(journalFile, "Z\t%d\t%d\t%d\t%d\t%d\t%d\t%.2f\t%.4f\n", *CurrentTurn, factionId, vehicle->faction_id, vehicle->pad_0, x, y, approachTime, count);
 }
 
 void autoplay_journal_assignment(char const* type, int vehicleId, int requestX, int requestY, double gain, double travelTime)
@@ -985,6 +1113,43 @@ void autoplay_journal_attack(int vehicleId, char const* kind, char const* result
 	fprintf(journalFile, "K\t%d\t%d\t%d\t%s\t%s\t%d\t%d\t%d\t%d\t%s\t%d\t%s\n",
 		*CurrentTurn, vehicle->faction_id, vehicle->pad_0, vehicle->name(), kind, vehicle->x, vehicle->y, targetX, targetY, result,
 		defender ? defender->pad_0 : 0, defender ? defender->name() : "-");
+
+	// a real attack on a base: melee, artillery fire, or walking into an empty base
+
+	bool executed = (strcmp(result, "attack") == 0 || strcmp(result, "fire") == 0 || strcmp(result, "capture") == 0);
+	int baseId = base_at(targetX, targetY);
+
+	if (executed && baseId >= 0)
+	{
+		// the garrison as it stands before the first attack of the round (the journal call precedes the attack)
+
+		if (journalBaseGarrisons.find({targetX, targetY}) == journalBaseGarrisons.end())
+		{
+			std::vector<DefendDataDefender> &garrison = journalBaseGarrisons[{targetX, targetY}];
+			DefendData garrisonData(getMapTile(targetX, targetY), 0.0);
+
+			for (int garrisonVehicleId = 0; garrisonVehicleId < *VehCount; garrisonVehicleId++)
+			{
+				VEH* garrisonVehicle = &Vehs[garrisonVehicleId];
+				if (garrisonVehicle->x != targetX || garrisonVehicle->y != targetY || garrisonVehicle->faction_id == vehicle->faction_id)
+					continue;
+				garrison.push_back(garrisonData.createVehicleDefender(garrisonVehicleId));
+				garrison.back().vehicleId = -1;
+			}
+
+		}
+
+		auto referenceIterator = journalBaseReferences.find({targetX, targetY});
+		bool hasReference = (referenceIterator != journalBaseReferences.end() && referenceIterator->second.factionId == Bases[baseId].faction_id);
+
+		journalBaseAttacks.push_back
+		({
+			targetX, targetY, Bases[baseId].faction_id,
+			hasReference, hasReference ? referenceIterator->second : JournalBaseReference{-1, -1, -1, 0.0, 0.0},
+			vehicle->faction_id, vehicle->unit_id, getVehicleRelativeHealth(vehicleId), getVehicleMoraleMultiplier(vehicleId), vehicle->pad_0,
+		});
+
+	}
 }
 
 void autoplay_journal_target(int factionId, int x, int y, int baseId, int defenders, int units, int baseRange, double destroyGain, double captureGain)
@@ -1013,6 +1178,16 @@ void autoplay_journal_transit(int vehicleId, char const* passengerClass, int ori
 	VEH* vehicle = &Vehs[vehicleId];
 	fprintf(journalFile, "Q\t%d\t%d\t%d\t%s\t%s\t%d\t%d\t%d\t%d\t%.4f\t%d\n",
 		*CurrentTurn, vehicle->faction_id, vehicleId, vehicle->name(), passengerClass, originX, originY, destinationX, destinationY, priority, transportId);
+}
+
+void autoplay_journal_transfer(int passengerVehicleId, int seaTransportVehicleId, bool boarding, bool byTransport)
+{
+	if (!journalFile)
+		return;
+
+	VEH* passenger = &Vehs[passengerVehicleId];
+	fprintf(journalFile, "R\t%d\t%d\t%d\t%s\t%d\t%s\t%s\n",
+		*CurrentTurn, passenger->faction_id, passengerVehicleId, passenger->name(), seaTransportVehicleId, boarding ? "board" : "unboard", byTransport ? "transport" : "passenger");
 }
 
 void autoplay_journal_garrison(int vehicleId, int kind, int destinationX, int destinationY)
@@ -1128,6 +1303,32 @@ void autoplay_poll()
 	}
 }
 
+/*
+The save is opened later as a normal game, so it gets the human faction back.
+*/
+static void savePlayableGame(const std::string& path)
+{
+	int autoplayHumanMask = FactionStatus[0];
+	int autoplayWatchedFaction = *CurrentPlayerFaction;
+	FactionStatus[0] = startHumanMask;
+	*CurrentPlayerFaction = startWatchedFaction;
+	int status = mod_save_daemon(path.c_str());
+	FactionStatus[0] = autoplayHumanMask;
+	*CurrentPlayerFaction = autoplayWatchedFaction;
+	autoplay_log("game saved to %s, status %d", path.c_str(), status);
+}
+
+static void saveCheckpoint()
+{
+	std::string runName = !autoplay.journalPath.empty() ? autoplay.journalPath : autoplay.savePath;
+	runName = runName.substr(runName.find_last_of("/\\") + 1);
+	runName = runName.substr(0, runName.find_last_of('.'));
+	if (runName.empty())
+		runName = "autoplay";
+	CreateDirectoryA("saves/checkpoint", nullptr);
+	savePlayableGame("saves/checkpoint/" + runName + "_T" + std::to_string(*CurrentTurn) + ".SAV");
+}
+
 static void finish(const char* reason)
 {
 	if (finished)
@@ -1165,15 +1366,7 @@ static void finish(const char* reason)
 	}
 	if (!autoplay.savePath.empty())
 	{
-		// the save is opened later as a normal game, so it gets the human faction back
-		int autoplayHumanMask = FactionStatus[0];
-		int autoplayWatchedFaction = *CurrentPlayerFaction;
-		FactionStatus[0] = startHumanMask;
-		*CurrentPlayerFaction = startWatchedFaction;
-		int status = mod_save_daemon(autoplay.savePath.c_str());
-		FactionStatus[0] = autoplayHumanMask;
-		*CurrentPlayerFaction = autoplayWatchedFaction;
-		autoplay_log("game saved to %s, status %d", autoplay.savePath.c_str(), status);
+		savePlayableGame(autoplay.savePath);
 	}
 	*ControlTurnA = 1;
 }
@@ -1195,6 +1388,8 @@ void autoplay_end_of_round()
 	if ((*CurrentTurn - startTurn + 1) % 50 == 0)
 		writeJournalMap("round");
 	autoplay_log("round done: turn %d", *CurrentTurn);
+	if (autoplay.checkpointInterval > 0 && (*CurrentTurn - startTurn + 1) % autoplay.checkpointInterval == 0)
+		saveCheckpoint();
 
 	autoplay_poll();
 

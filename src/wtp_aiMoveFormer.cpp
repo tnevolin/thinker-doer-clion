@@ -1828,7 +1828,7 @@ void assignFormerOrders()
 				if (!isVehicleDestinationReachable(vehicleId, tile))
 					continue;
 
-				double travelTime = getVehicleTravelTime(vehicleId, tile, false);
+				double travelTime = getVehicleTravelTime(vehicleId, tile);
 				if (travelTime == INF)
 					continue;
 

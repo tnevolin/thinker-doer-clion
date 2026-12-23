@@ -425,7 +425,7 @@ void populateTileInfos()
 	{
 		tileInfo.vehicleIds.clear();
 		tileInfo.playerVehicleIds.clear();
-		std::fill(tileInfo.factionNeedlejetInFlights.begin(), tileInfo.factionNeedlejetInFlights.end(), false);
+		tileInfo.needlejetInFlight = false;
 	}
 		
 	for (int vehicleId = 0; vehicleId < *VehCount; vehicleId++)
@@ -442,9 +442,19 @@ void populateTileInfos()
 
 		if (!tileInfo.airbase && isNeedlejetVehicle(vehicleId))
 		{
-			tileInfo.factionNeedlejetInFlights.at(vehicle.faction_id) = true;
+			tileInfo.needlejetInFlight = true;
 		}
 		
+	}
+	
+	// a carrier lets anyone attack the needlejets on its tile
+	
+	for (int vehicleId = 0; vehicleId < *VehCount; vehicleId++)
+	{
+		if (isUnitHasAbility(Vehs[vehicleId].unit_id, ABL_CARRIER))
+		{
+			aiData.getVehicleTileInfo(vehicleId).needlejetInFlight = false;
+		}
 	}
 	
 	Profiling::stop("vehicles");
@@ -2928,6 +2938,7 @@ void populateTargetStacks()
 		enemyStackInfo.tileBase = isBaseAt(enemyStackTile);
 		enemyStackInfo.tileBaseOrBunker = isBaseAt(enemyStackTile) || isBunkerAt(enemyStackTile);
 		enemyStackInfo.tileAirbase = isAirbaseAt(enemyStackTile);
+		enemyStackInfo.needlejetInFlight = aiData.getTileInfo(enemyStackTile).needlejetInFlight;
 		enemyStackInfo.tileBaseId = base_at(getX(enemyStackTile), getY(enemyStackTile));
 		
 		// bombardmentDestructive
@@ -2945,7 +2956,8 @@ Checks if the base is a hostile base without any vehicle.
 */
 static bool isEmptyEnemyBase(int baseId)
 {
-	return isHostile(aiFactionId, getBase(baseId)->faction_id) && !isVehicleAt(getBaseMapTile(baseId));
+	BASE *base = getBase(baseId);
+	return isHostile(aiFactionId, base->faction_id) && !non_pact_unit_at(base->x, base->y, aiFactionId);
 }
 
 /*
@@ -3044,6 +3056,7 @@ void populateAttackTargets()
 	populateTargetStacks();
 	selectAttackTargets();
 	evaluateAttackTargets();
+	markGuardedAttackTargets();
 
 	Profiling::stop("populateAttackTargets");
 
@@ -3322,9 +3335,9 @@ void populateEnemyBaseProtectorWeights()
 					if (!baseTileInfo.ocean)
 						continue;
 					
-					// same seaCombatCluster
+					// same seaCluster
 					
-					if (!isSameEnemySeaCombatCluster(factionId, vehicleTile, baseTile))
+					if (!isSameEnemySeaCluster(factionId, vehicleTile, baseTile))
 						continue;
 					
 					defenseRange = BASE_DEFENSE_RANGE_SEA;
@@ -3345,9 +3358,9 @@ void populateEnemyBaseProtectorWeights()
 					if (!(!baseTileInfo.ocean || baseTile == vehicleTile))
 						continue;
 					
-					// same landCombatCluster
+					// same landTransportedCluster
 					
-					if (!isSameEnemyLandCombatCluster(factionId, vehicleTile, baseTile))
+					if (!isSameEnemyLandTransportedCluster(factionId, vehicleTile, baseTile))
 						continue;
 					
 					defenseRange = BASE_DEFENSE_RANGE_LAND;
@@ -3743,6 +3756,218 @@ void evaluateAttackTargets()
 	
 }
 
+// added to the approach time in the attraction of a target:
+// near the targets a turn more or less does not change the attraction much; the divisor is never below it
+static constexpr double ATTRACTION_TIME_SMOOTHING = 2.0;
+
+/*
+The attraction of a target to an enemy vehicle: hostility / (approach time + smoothing) ^ ai_base_threat_attraction_power.
+It depends on the ratio of the approach times, not their difference: 100 and 110 turns attract alike, 5 and 15 do not.
+The threat of the vehicle to a target is this attraction relative to its most attractive target times the travel time decay at that target:
+the decay falls with the approach time too, so it is part of the effective target choice.
+*/
+static double getTargetAttraction(double hostility, double approachTime)
+{
+	return hostility / pow(approachTime + ATTRACTION_TIME_SMOOTHING, conf.ai_base_threat_attraction_power);
+}
+
+/*
+Whether the unit can threaten what stands on the tile: a ship (other than a sealurk) cannot attack land,
+a land unit cannot attack the sea. Bombardment takes nothing and does not count.
+*/
+static bool isUnitThreateningTile(int unitId, MAP const *tile)
+{
+	bool ocean = aiData.getTileInfo(tile).ocean;
+	
+	switch (Units[unitId].triad())
+	{
+	case TRIAD_SEA:
+		return ocean || unitId == BSC_SEALURK;
+	case TRIAD_LAND:
+		return !ocean;
+	}
+	
+	return true;
+	
+}
+
+/*
+Marks the empty enemy bases an armed hostile vehicle can reach within a turn: such a base is not empty for a capturer coming later.
+Part of populateAttackTargets.
+*/
+void markGuardedAttackTargets()
+{
+	for (AttackTarget &attackTarget : aiData.attackTargets)
+	{
+		if (attackTarget.getStack() != nullptr)
+			continue;
+
+		for (int vehicleId = 0; vehicleId < *VehCount; vehicleId++)
+		{
+			VEH *vehicle = getVehicle(vehicleId);
+
+			if (!isHostile(aiFactionId, vehicle->faction_id) || !isCombatVehicle(vehicleId))
+				continue;
+
+			if (!isUnitThreateningTile(vehicle->unit_id, attackTarget.tile))
+				continue;
+
+			// a vehicle farther than its movement points cannot be there within a turn even by roads
+
+			if (getRange(getVehicleMapTile(vehicleId), attackTarget.tile) > getVehicleMaxMoves(vehicleId))
+				continue;
+
+			if (getVehicleApproachTime(vehicleId, attackTarget.tile) > 1.0)
+				continue;
+
+			attackTarget.guarded = true;
+			debug("\tguarded %s by [%4d] %s\n", getLocationString(attackTarget.tile), vehicleId, getVehicle(vehicleId)->name());
+			break;
+
+		}
+
+	}
+
+}
+
+/*
+The loss of a base to an alien attack event of the given size, as a one time loss.
+Every won alien attack takes one citizen and the last citizen takes the base.
+A citizen is regrown in the time the nutrient box takes to refill, a base is lost for good.
+*/
+static double getAlienEventLoss(int baseId, int alienCount)
+{
+	BASE &base = Bases[baseId];
+	double scale = aiData.developmentScale;
+
+	if (alienCount >= base.pop_size)
+		return scale * getBaseValue(baseId);
+
+	int nutrientCostFactor = mod_cost_factor(aiFactionId, RSC_NUTRIENT, baseId);
+	double regrowTime = std::min(scale, static_cast<double>(nutrientCostFactor * base.pop_size) / static_cast<double>(std::max(1, base.nutrient_surplus)));
+
+	return static_cast<double>(alienCount) * getBaseExtraWorkerGain(baseId) * regrowTime;
+}
+
+/*
+The worms of a fungal pop each base defends against, by base id.
+The engine pops the fungus with the chance of the base eco-damage per turn and brings the worms from the 7th pop of the faction on:
+the pop count over 3 of them, not more than the base size.
+The base defends against them when the expected loss per turn (the chance times the loss) exceeds the cost of a defender per turn
+(the mineral cost of the cheapest land combat unit over the development scale).
+*/
+static robin_hood::unordered_flat_map<int, int> getFungalPopWormCounts()
+{
+	robin_hood::unordered_flat_map<int, int> wormCounts;
+
+	int fungalPopCount = aiFaction->clean_minerals_modifier;
+	int fungalPopWormCount = fungalPopCount < 7 || project_base(FAC_VOICE_OF_PLANET) != SP_Unbuilt ? 0 : fungalPopCount / 3;
+
+	if (fungalPopWormCount == 0)
+		return wormCounts;
+
+	int defenderMineralCost = INT_MAX;
+
+	for (int unitId : aiData.combatUnitIds)
+	{
+		if (Units[unitId].triad() != TRIAD_LAND)
+			continue;
+
+		defenderMineralCost = std::min(defenderMineralCost, Rules->mineral_cost_multi * Units[unitId].cost);
+	}
+
+	if (defenderMineralCost == INT_MAX)
+		return wormCounts;
+
+	double defenderCost = getGainBonus(getResourceScore(static_cast<double>(defenderMineralCost), 0.0));
+
+	for (int baseId : aiData.baseIds)
+	{
+		BASE &base = Bases[baseId];
+
+		if (base.eco_damage <= 0)
+			continue;
+
+		int wormCount = std::min(fungalPopWormCount, static_cast<int>(base.pop_size));
+		double fungalPopChance = std::min(1.0, static_cast<double>(base.eco_damage) / 100.0);
+		double expectedLoss = fungalPopChance * getAlienEventLoss(baseId, wormCount);
+
+		debug("\t%-25s fungal pop wormCount=%d chance=%5.2f expectedLoss=%5.2f defenderCost=%5.2f\n", base.name, wormCount, fungalPopChance, expectedLoss, defenderCost);
+
+		if (expectedLoss >= defenderCost)
+		{
+			wormCounts.emplace(baseId, wormCount);
+		}
+
+	}
+
+	return wormCounts;
+
+}
+
+/*
+The alien floor: every base faces at least ai_base_threat_alien_floor random aliens, so a base is never left without a defender.
+The other attackers and the fungal pop worms count toward it: the floor only tops the threat up to that count.
+The floor aliens have the alien morale and the early alien weakness, and they are shaped with the rest of the threat.
+*/
+static void addAlienFloorThreats(robin_hood::unordered_flat_map<int, int> const &fungalPopWormCounts)
+{
+	double moraleMultiplier = getAlienMoraleMultiplier();
+	double gameTurnCoefficient = getAlienTurnOffenseModifier();
+
+	for (auto &[tile, defendData] : aiData.defendLocations)
+	{
+		TileInfo &tileInfo = aiData.getTileInfo(defendData.tile);
+
+		if (!tileInfo.base)
+			continue;
+
+		double count = 0.0;
+
+		for (DefendDataAttacker const &attacker : defendData.attackers)
+		{
+			count += attacker.count;
+		}
+
+		if (auto iterator = fungalPopWormCounts.find(tileInfo.baseId); iterator != fungalPopWormCounts.end())
+		{
+			count += static_cast<double>(iterator->second);
+		}
+
+		double floorCount = conf.ai_base_threat_alien_floor;
+
+		if (count >= floorCount)
+			continue;
+
+		int alienUnitId = tileInfo.ocean ? BSC_ISLE_OF_THE_DEEP : BSC_MIND_WORMS;
+		defendData.addAttackerUnit(0, alienUnitId, (floorCount - count) * gameTurnCoefficient, 1.0, moraleMultiplier);
+
+	}
+
+}
+
+/*
+Adds the fungal pop worms to the threat of the bases. They come with a known size, so they are not shaped: the base holds against all of them.
+*/
+static void addFungalPopThreats(robin_hood::unordered_flat_map<int, int> const &fungalPopWormCounts)
+{
+	double moraleMultiplier = getAlienMoraleMultiplier();
+	double gameTurnCoefficient = getAlienTurnOffenseModifier();
+
+	for (auto const &[baseId, wormCount] : fungalPopWormCounts)
+	{
+		MAP *baseTile = getBaseMapTile(baseId);
+
+		if (!aiData.defendLocations.contains(baseTile))
+			continue;
+
+		int alienUnitId = is_ocean(baseTile) ? BSC_ISLE_OF_THE_DEEP : BSC_MIND_WORMS;
+		aiData.defendLocations.at(baseTile).addAttackerUnit(0, alienUnitId, static_cast<double>(wormCount) * gameTurnCoefficient, 1.0, moraleMultiplier);
+
+	}
+
+}
+
 void evaluateDefendLocations()
 {
 	debug("evaluateDefendLocations - %s\n", MFactions[aiFactionId].noun_faction);
@@ -3816,6 +4041,11 @@ void evaluateDefendLocations()
 
 	Profiling::start("evaluate threat", "evaluateDefendLocation");
 
+	// journal: the raw count of every location by the approach time of its attackers (up to 1, 3, 8 turns and beyond)
+
+	bool journalThreat = autoplay_journal_wanted();
+	robin_hood::unordered_flat_map<MAP const *, std::array<double, 4>> journalThreatBands;
+
 	debug("vehicles\n");
 	for (int vehicleId = 0; vehicleId < *VehCount; ++vehicleId)
 	{
@@ -3838,17 +4068,19 @@ void evaluateDefendLocations()
 		double threatCoefficient = aiData.factionInfos[vehicle.faction_id].threatCoefficient;
 
 		// find approach times and attractions
+		// the vehicle is not split between targets: a deliberate enemy picks one of them, so every target it can reach is at risk of all of it
+		// a target counts relative to the most attractive one, ours or another faction's: a vehicle nearer another front counts less here
 
 		robin_hood::unordered_flat_map<MAP const *, double> defendLocationApproachTimes;
 		robin_hood::unordered_flat_map<MAP const *, double> defendLocationApproachTimeCoefficients;
 		robin_hood::unordered_flat_map<MAP const *, double> defendLocationAttractions;
-		double totalAttraction = 0.0;
+		double maxAttraction = 0.0;
 
 		for (auto const &[tile, defendData] : aiData.defendLocations)
 		{
-			double approachTime = getVehicleApproachTime(vehicleId, defendData.tile);
+			double approachTime = isUnitThreateningTile(vehicle.unit_id, defendData.tile) ? getVehicleApproachTime(vehicleId, defendData.tile) : INF;
 			defendLocationApproachTimes[defendData.tile] = approachTime;
-			double approachTimeCoefficient = approachTime == INF ? 0.0 : getBaseThreatTravelTimeCoefficient(approachTime);
+			double approachTimeCoefficient = approachTime == INF ? 0.0 : getBaseThreatApproachCoefficient(approachTime);
 			defendLocationApproachTimeCoefficients[defendData.tile] = approachTimeCoefficient;
 
 			if (approachTime == INF)
@@ -3858,10 +4090,10 @@ void evaluateDefendLocations()
 			else
 			{
 				double attractionThreatCoeficient = isHostile(aiFactionId, vehicle.faction_id) ? 1.0 : isNeutral(aiFactionId, vehicle.faction_id) ? 0.1 : 0.0;
-				double attraction = attractionThreatCoeficient * 1.0 / approachTime;
+				double attraction = getTargetAttraction(attractionThreatCoeficient, approachTime);
 				defendLocationAttractions[defendData.tile] = attraction;
 
-				totalAttraction += attraction;
+				maxAttraction = std::max(maxAttraction, attraction);
 
 			}
 
@@ -3869,23 +4101,24 @@ void evaluateDefendLocations()
 
 		for (MAP const *attackTarget : factionOtherAttackTargets[vehicle.faction_id])
 		{
+			if (!isUnitThreateningTile(vehicle.unit_id, attackTarget))
+				continue;
+			
 			double approachTime = getVehicleApproachTime(vehicleId, attackTarget);
 			if (approachTime == INF)
 				continue;
 
 			// attractionCoeficient = 1.0: hostile other targets only
 			double attractionThreatCoeficient = 1.0;
-			double attraction = attractionThreatCoeficient * 1.0 / approachTime;
+			double attraction = getTargetAttraction(attractionThreatCoeficient, approachTime);
 
-			totalAttraction += attraction;
+			maxAttraction = std::max(maxAttraction, attraction);
 
 		}
 
-		if (totalAttraction == 0.0)
-		{
-			debug("ERROR: evaluateDefendLocations totalAttraction == 0.0\n");
+		// the vehicle threatens nobody: it can reach nothing, or it is not hostile to us and has nothing else to attack
+		if (maxAttraction == 0.0)
 			continue;
-		}
 
 		// find attraction coefficients
 
@@ -3893,10 +4126,14 @@ void evaluateDefendLocations()
 
 		for (auto const &[tile, defendData] : aiData.defendLocations)
 		{
-			defendLocationAttractionCoefficients[defendData.tile] = defendLocationAttractions.contains(defendData.tile) ? defendLocationAttractions.at(defendData.tile) / totalAttraction : 0.0;
+			defendLocationAttractionCoefficients[defendData.tile] = defendLocationAttractions.contains(defendData.tile) ? defendLocationAttractions.at(defendData.tile) / maxAttraction : 0.0;
 		}
 
 		// collect defend location attackers
+
+		int journalLocations = 0;
+		double journalCountSum = 0.0;
+		double journalCountMax = 0.0;
 
 		debug("\t%s %-24s %-32s\n", getLocationString(getVehicleMapTile(vehicleId)), MFactions[vehicle.faction_id].noun_faction, Units[vehicle.unit_id].name);
 		for (auto &[tile, defendData] : aiData.defendLocations)
@@ -3909,8 +4146,18 @@ void evaluateDefendLocations()
 			double attractionCoefficient = defendLocationAttractionCoefficients.at(defendData.tile);
 
 			// expected presence of the vehicle at the location; its health and morale are accounted for in the vehicle
-			double count = conf.ai_base_threat_multiplier * threatCoefficient * approachTimeCoefficient * attractionCoefficient;
+			double count = threatCoefficient * approachTimeCoefficient * attractionCoefficient;
 			defendData.addAttackerVehicle(vehicleId, count);
+
+			if (journalThreat && count > 0.0)
+			{
+				int band = approachTime <= 1.0 ? 0 : approachTime <= 3.0 ? 1 : approachTime <= 8.0 ? 2 : 3;
+				journalThreatBands[defendData.tile][band] += count;
+				journalLocations++;
+				journalCountSum += count;
+				journalCountMax = std::max(journalCountMax, count);
+				autoplay_journal_threat_pair(aiFactionId, vehicleId, getX(defendData.tile), getY(defendData.tile), approachTime, count);
+			}
 
 			if constexpr (TRACE)
 			{
@@ -3923,80 +4170,9 @@ void evaluateDefendLocations()
 
 		}
 
-	}
-
-	// calculate potential alien strength due to random appearance and eco-damage
-
-	debug("potential alien\n");
-	for (auto &[tile, defendData] : aiData.defendLocations)
-	{
-		TileInfo &tileInfo = aiData.getTileInfo(defendData.tile);
-
-		// base
-		if (!tileInfo.base)
-			continue;
-
-		BASE &base = Bases[tileInfo.baseId];
-
-		int alienUnitId = tileInfo.ocean ? BSC_ISLE_OF_THE_DEEP : BSC_MIND_WORMS;
-
-		// strength modifier
-
-		double moraleMultiplier = getAlienMoraleMultiplier();
-		double gameTurnCoefficient = getAlienTurnOffenseModifier();
-
-		// set basic numbers to occasional vehicle
-
-		double alienCount = 1.0;
-
-		// add more numbers based on eco-damage and number of fungal pops
-
-		if (tileInfo.land)
+		if (journalThreat && journalLocations > 0)
 		{
-			alienCount += ((static_cast<double>(aiFaction->clean_minerals_modifier) / 3.0) * (static_cast<double>(base.eco_damage) / 20.0));
-		}
-
-		double potentialPower = moraleMultiplier * gameTurnCoefficient * alienCount;
-
-		// reduce alien power based on accepted risk of population reduction
-		// full threat when alienCount >= base.pop_size and then reduced down to 0.5
-
-		if (alienCount < static_cast<double>(base.pop_size))
-		{
-			potentialPower *= 0.5 * (1.0 + alienCount / static_cast<double>(base.pop_size));
-		}
-
-		// threat multiplier scales the potential alien power the same way as the expected attacker counts
-
-		potentialPower *= conf.ai_base_threat_multiplier;
-
-		// do not add potential power more than actual one
-
-		double existingAlienPower = 0.0;
-
-		for (DefendDataAttacker const &attacker : defendData.attackers)
-		{
-			// alien
-			if (attacker.factionId != 0)
-				continue;
-
-			// same realm
-			if ((tileInfo.ocean && attacker.triad == TRIAD_LAND) || (tileInfo.land && attacker.triad == TRIAD_SEA))
-				continue;
-
-			existingAlienPower += attacker.getPower();
-
-		}
-
-		if (potentialPower > existingAlienPower)
-		{
-			debug("\t%s potentialPower=%5.2f\n", getLocationString(defendData.tile), potentialPower);
-
-			// virtual healthy alien vehicles with the alien morale
-			double additionalCount = (potentialPower - existingAlienPower) / moraleMultiplier;
-
-			defendData.addAttackerUnit(0, alienUnitId, additionalCount, 1.0, moraleMultiplier);
-
+			autoplay_journal_threat_attacker(aiFactionId, vehicleId, journalLocations, journalCountSum, journalCountMax);
 		}
 
 	}
@@ -4054,7 +4230,7 @@ void evaluateDefendLocations()
 
 	}
 
-	// drop negligible attackers after all expected counts are accumulated and merged
+	// drop negligible attackers after the expected counts of the vehicles are accumulated and merged
 
 	for (auto &[tile, defendData] : aiData.defendLocations)
 	{
@@ -4065,6 +4241,66 @@ void evaluateDefendLocations()
 		);
 
 	}
+
+	if (journalThreat)
+	{
+		for (auto const &[tile, defendData] : aiData.defendLocations)
+		{
+			double rawCount = 0.0;
+
+			for (DefendDataAttacker const &attacker : defendData.attackers)
+			{
+				rawCount += attacker.count;
+			}
+
+			std::array<double, 4> bands {};
+
+			if (journalThreatBands.contains(tile))
+			{
+				bands = journalThreatBands.at(tile);
+			}
+
+			autoplay_journal_threat(aiFactionId, getX(tile), getY(tile), bands.data(), rawCount);
+
+		}
+
+	}
+
+	// alien floor: every base faces at least a few random aliens, shaped with the rest of the threat
+
+	robin_hood::unordered_flat_map<int, int> fungalPopWormCounts = getFungalPopWormCounts();
+	addAlienFloorThreats(fungalPopWormCounts);
+
+	// threat shape: the expected attacker count N of a location becomes multiplier * N + margin * N^exponent, every attacker in proportion, so the attacker mix is kept
+	// the threat evaluation overstates the mean of the attacks that really come: the multiplier is the mean correction and the required mark (ai_base_threat_multiplier)
+	// the attacks scatter around their mean: the margin with the exponent 0.5 is a Poisson allowance in standard deviations, relatively large for a small threat
+
+	for (auto &[tile, defendData] : aiData.defendLocations)
+	{
+		double expectedCount = 0.0;
+
+		for (DefendDataAttacker const &attacker : defendData.attackers)
+		{
+			expectedCount += attacker.count;
+		}
+
+		if (expectedCount <= 0.0)
+			continue;
+
+		double shapeMultiplier = conf.ai_base_threat_multiplier + conf.ai_base_threat_margin * pow(expectedCount, conf.ai_base_threat_exponent - 1.0);
+
+		for (DefendDataAttacker &attacker : defendData.attackers)
+		{
+			attacker.count *= shapeMultiplier;
+		}
+
+		debug("\t%s expectedCount=%5.2f shapeMultiplier=%5.2f\n", getLocationString(defendData.tile), expectedCount, shapeMultiplier);
+
+	}
+
+	// fungal pop worms: they come with a known size, so they are not shaped
+
+	addFungalPopThreats(fungalPopWormCounts);
 
 	Profiling::stop("evaluate threat");
 
@@ -4285,7 +4521,22 @@ void journalDefendLocations()
 
 		double probeEfficiency = probeUnitId == -1 ? 0.0 : defendData.getUnitEfficiency(aiFactionId, probeUnitId, 1.0);
 
-		autoplay_journal_defend(baseId, static_cast<int>(defendData.attackers.size()), attackerPower, static_cast<int>(defendData.defenders.size()), defendData.isSufficient(), probeUnitId, probeEfficiency);
+		// the multiple of the expected threat the present defense holds, and one reference defender (the probe unit) alone
+
+		double threatMultiple = defendData.getPresentThreatMultiple();
+		double referenceThreatMultiple = -1.0;
+
+		if (probeUnitId != -1)
+		{
+			DefendData referenceDefendData(defendData.tile, 0.0);
+			referenceDefendData.attackers = defendData.attackers;
+			referenceDefendData.addDefenderUnit(aiFactionId, probeUnitId, 1.0);
+			referenceThreatMultiple = referenceDefendData.getPresentThreatMultiple();
+		}
+
+		// readiness: the present defense
+		autoplay_journal_defend(baseId, static_cast<int>(defendData.attackers.size()), attackerPower, static_cast<int>(defendData.defenders.size()), defendData.isPresentSufficient(), probeUnitId, probeEfficiency,
+			threatMultiple, referenceThreatMultiple);
 
 	}
 
@@ -4371,7 +4622,7 @@ void evaluateBaseProbeDefense()
 					
 					// same enemy sea combat cluster for sea vehicle
 					
-					if (!isSameEnemySeaCombatCluster(vehicle->faction_id, vehicleTile, baseTile))
+					if (!isSameEnemySeaCluster(vehicle->faction_id, vehicleTile, baseTile))
 						continue;
 					
 					break;
@@ -4382,7 +4633,7 @@ void evaluateBaseProbeDefense()
 					{
 						// same land combat cluster for amphibious land vehicle
 						
-						if (!isSameEnemyLandCombatCluster(vehicle->faction_id, vehicleTile, baseTile))
+						if (!isSameEnemyLandTransportedCluster(vehicle->faction_id, vehicleTile, baseTile))
 							continue;
 						
 					}
@@ -4419,7 +4670,7 @@ void evaluateBaseProbeDefense()
 						bool accessible = false;
 						for (MAP *adjacentTile : getAdjacentTiles(baseTile))
 						{
-							if (isSameEnemySeaCombatCluster(vehicle->faction_id, vehicleTile, adjacentTile))
+							if (isSameEnemySeaCluster(vehicle->faction_id, vehicleTile, adjacentTile))
 							{
 								accessible = true;
 								break;
@@ -4437,7 +4688,7 @@ void evaluateBaseProbeDefense()
 					
 					// same land combat cluster for land vehicle
 					
-					if (!isSameEnemyLandCombatCluster(vehicle->faction_id, vehicleTile, baseTile))
+					if (!isSameEnemyLandTransportedCluster(vehicle->faction_id, vehicleTile, baseTile))
 						continue;
 					
 				}

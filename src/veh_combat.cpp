@@ -2,6 +2,7 @@
 #include "veh_combat.h"
 #include "wtp_mod.h"
 #include "wtp_autoplay.h"
+#include "wtp_ai_game.h"
 
 
 static void reset_veh_draw() {
@@ -17,6 +18,9 @@ static int combat_rand(int value) {
     return (value > 1 ? game_rand() % value : 0);
 }
 
+// [WTP]
+// count only the units the attacker can touch (faction_id_spare as in is_spared)
+/*
 static int stack_kill_check(int veh_id) {
     return mod_stack_check(veh_id, 1, -1, -1, -1)
         - mod_stack_check(veh_id, 2, PLAN_COLONY, -1, -1)
@@ -24,6 +28,19 @@ static int stack_kill_check(int veh_id) {
         - mod_stack_check(veh_id, 2, PLAN_PROBE, -1, -1)
         - mod_stack_check(veh_id, 2, PLAN_ARTIFACT, -1, -1);
 }
+*/
+static int stack_kill_check(int veh_id, int faction_id_spare) {
+    int value = 0;
+    for (int i = veh_top(veh_id); i >= 0; i = Vehs[i].next_veh_id_stack) {
+        int plan = Vehs[i].plan();
+        if (!is_spared(faction_id_spare, i)
+        && plan != PLAN_COLONY && plan != PLAN_SUPPLY && plan != PLAN_PROBE && plan != PLAN_ARTIFACT) {
+            value++;
+        }
+    }
+    return value;
+}
+//
 
 static void combat_odds_fix(VEH* veh_atk, VEH* veh_def, int* attack_odds, int* defend_odds) {
     if (conf.ignore_reactor_power // psi combat odds are already correct
@@ -594,6 +611,14 @@ Value comparisons start with INT_MIN to enable more generic code.
 static int __cdecl find_defender(int veh_id_def, int veh_id_atk, int combat_type) {
     assert(veh_id_atk >= 0 && veh_id_atk < *VehCount);
     assert(veh_id_def >= 0 && veh_id_def < *VehCount);
+    // [WTP]
+    // units the attacker is not hostile to do not defend a mixed stack
+    int faction_id_spare = -1;
+    if (!Vehs[veh_id_atk].is_probe() && stack_is_mixed(veh_id_def, Vehs[veh_id_atk].faction_id)) {
+        faction_id_spare = Vehs[veh_id_atk].faction_id;
+        veh_id_def = stack_attack_target(veh_id_def, faction_id_spare);
+    }
+    //
     VEH* veh_def = &Vehs[veh_id_def];
     VEH* veh_atk = &Vehs[veh_id_atk];
     int offense_val;
@@ -618,6 +643,11 @@ static int __cdecl find_defender(int veh_id_def, int veh_id_atk, int combat_type
         if (veh->triad() == TRIAD_LAND && at_ocean) {
             continue;
         }
+        // [WTP]
+        if (is_spared(faction_id_spare, veh_id)) {
+            continue;
+        }
+        //
         // Added veh_id_atk bounds checking to avoid issues
         if (veh_id_atk >= 0 && veh_atk->is_probe() && !veh->is_probe()) {
             continue;
@@ -1610,6 +1640,7 @@ int __cdecl mod_battle_fight_2(int veh_id_atk, int offset, int tx, int ty, int t
     assert(sq_def);
 
     veh_id_def = stack_fix(veh_at(tx, ty)); // First call stack_fix before any other checks
+    veh_id_def = stack_attack_target(veh_id_def, faction_id_atk); // [WTP]
     if (table_offset || (can_arty(veh_atk->unit_id, false) && veh_atk->triad() == TRIAD_LAND)) {
         combat_type = CT_CAN_ARTY;
     } else if (can_arty(veh_atk->unit_id, true) && veh_atk->triad() == TRIAD_SEA && !is_ocean(sq_def)) {
@@ -1639,6 +1670,14 @@ int __cdecl mod_battle_fight_2(int veh_id_atk, int offset, int tx, int ty, int t
         assert(veh_id_def >= 0);
         return 2;
     }
+    // [WTP]
+    // a mixed stack: whatever the fight does to the tile, it does to the hostile units only
+    int faction_id_spare = !veh_atk->is_probe() && stack_is_mixed(veh_id_def, faction_id_atk) ? faction_id_atk : -1;
+    // the journal records the attacks of the factions WTP does not move: the WTP attacks are recorded by their tasks
+    if (autoplay_journal_wanted() && !isWtpEnabledFaction(faction_id_atk)) {
+        autoplay_journal_attack(veh_id_atk, combat_type ? "fire" : "melee", combat_type ? "fire" : "attack", tx, ty, veh_id_def);
+    }
+    //
     bool combat_defend = veh_def->is_combat_unit();
     bool psi_combat = (veh_atk->offense_value() < 0 || veh_def->defense_value() < 0);
     int base_id = base_at(tx, ty);
@@ -1773,23 +1812,6 @@ int __cdecl mod_battle_fight_2(int veh_id_atk, int offset, int tx, int ty, int t
     }
     veh_atk->state |= VSTATE_UNK_40;
     
-    // [WTP]
-    // attacking non enemy vehicle is not considered an aggression or surprise attack if vehicle was in stack with legitimate enemy
-    bool stack_enemy = false;
-    if (!(f_atk->diplo_status[faction_id_def] & DIPLO_VENDETTA))
-	{
-		for (int veh_id_def_stack = veh_top(veh_id_def); veh_id_def_stack >= 0; veh_id_def_stack = Vehs[veh_id_def_stack].next_veh_id_stack)
-		{
-			if (f_atk->diplo_status[Vehs[veh_id_def_stack].faction_id] & DIPLO_VENDETTA)
-			{
-				stack_enemy = true;
-				break;
-			}
-		}
-	}
-	
-	if (!stack_enemy)
-	{
     if (!veh_atk->is_probe() && !veh_def->is_artifact()) {
         uint32_t atk_status = f_atk->diplo_status[faction_id_def];
         uint32_t def_status = f_def->diplo_status[faction_id_atk];
@@ -1839,9 +1861,6 @@ int __cdecl mod_battle_fight_2(int veh_id_atk, int offset, int tx, int ty, int t
             }
         }
     }
-	}
-	// [WTP]
-	// surprise attack fix
 	
     if (nerve_gas) {
         offense_out += offense_out / 2;
@@ -2041,6 +2060,12 @@ int __cdecl mod_battle_fight_2(int veh_id_atk, int offset, int tx, int ty, int t
             bool airbase = base_id >= 0 || (sq_def->items & BIT_AIRBASE);
             veh_id_def = veh_top(veh_id_def);
             while (veh_id_def >= 0) {
+                // [WTP]
+                if (is_spared(faction_id_spare, veh_id_def)) {
+                    veh_id_def = Vehs[veh_id_def].next_veh_id_stack;
+                    continue;
+                }
+                //
                 veh_def = &Vehs[veh_id_def];
                 
                 // [WTP]
@@ -2295,6 +2320,10 @@ int __cdecl mod_battle_fight_2(int veh_id_atk, int offset, int tx, int ty, int t
                 if (detach_value <= 0 && combat_rand(100) < 50) {
                     int capture_id = -1;
                     if (veh_id_def >= 0) {
+                        // [WTP]
+                        // the captured units are pulled to the attacker's tile, as a subverted unit is pulled to the probe,
+                        // so units that are not captured can stay where they are
+                        /*
                         int iter_veh_id = veh_top(veh_id_def);
                         int iter_base_id = base_find(tx, ty);
                         while (iter_veh_id >= 0) {
@@ -2312,9 +2341,38 @@ int __cdecl mod_battle_fight_2(int veh_id_atk, int offset, int tx, int ty, int t
                             veh_skip(iter_veh_id);
                             iter_veh_id = veh->next_veh_id_stack;
                         };
+                        */
+                        int iter_base_id = base_find(tx, ty);
+                        std::vector<int> captured_veh_ids;
+                        for (int iter_veh_id = veh_top(veh_id_def); iter_veh_id >= 0; iter_veh_id = Vehs[iter_veh_id].next_veh_id_stack) {
+                            if (!is_spared(faction_id_spare, iter_veh_id)) {
+                                captured_veh_ids.push_back(iter_veh_id);
+                            }
+                        }
+                        for (int captured_veh_id : captured_veh_ids) {
+                            VEH* veh = &Vehs[captured_veh_id];
+                            capture_id = veh->faction_id;
+                            parse_says(0, veh->name(), -1, -1);
+                            veh->faction_id = veh_atk->faction_id;
+                            if (Bases[iter_base_id].faction_id != veh_atk->faction_id
+                            || Bases[iter_base_id].pop_size < 3) {
+                                veh->home_base_id = -1;
+                            } else {
+                                veh->home_base_id = iter_base_id;
+                            }
+                            debug("battle_fight detach %s -> %s\n", veh_atk->name(), veh->name());
+                            veh_skip(captured_veh_id);
+                            veh_put(captured_veh_id, veh_atk->x, veh_atk->y);
+                        }
+                        draw_tile(veh_atk->x, veh_atk->y, 2);
+                        //
                     }
                     bit_set(tx, ty, BIT_SUPPLY_REMOVE, 1);
+                    // [WTP] the captured units left the tile: its ownership does not change
+                    /*
                     owner_set(tx, ty, veh_atk->faction_id);
+                    */
+                    //
                     if (veh_atk->faction_id == player_id) {
                         draw_tile_fixup(tx, ty, 1, 2);
                     } else {
@@ -2570,7 +2628,7 @@ int __cdecl mod_battle_fight_2(int veh_id_atk, int offset, int tx, int ty, int t
             if (!veh_def->is_artifact()) {
                 if (!faction_id_atk
                 || ((!veh_cargo(veh_id_def) || base_id >= 0 || veh_atk->is_probe())
-                && (veh_atk->is_probe() || (stack_kill_check(veh_id_def) > 1)))) {
+                && (veh_atk->is_probe() || (stack_kill_check(veh_id_def, faction_id_spare) > 1)))) { // [WTP]
                     // Skip collateral damage
                     battle_kill(veh_id_def, &num_killed, &num_relics, &credits_income, veh_id_atk, faction_id_atk);
                     veh_id_def = -1;
@@ -2583,6 +2641,12 @@ int __cdecl mod_battle_fight_2(int veh_id_atk, int offset, int tx, int ty, int t
             int iter_veh_id = veh_top(veh_id_def);
             while (iter_veh_id >= 0) {
                 VEH* veh = &Vehs[iter_veh_id];
+                // [WTP]
+                if (is_spared(faction_id_spare, iter_veh_id)) {
+                    iter_veh_id = veh->next_veh_id_stack;
+                    continue;
+                }
+                //
                 if (veh->triad() == TRIAD_LAND && is_ocean(sq_def) && !sq_def->is_base()
                 && (veh->order != ORDER_SENTRY_BOARD
                 || veh->waypoint_x[0] == veh_id_def
@@ -2628,8 +2692,9 @@ int __cdecl mod_battle_fight_2(int veh_id_atk, int offset, int tx, int ty, int t
         if (check_stack) {
             num_damaged = max(0, num_damaged - num_killed - num_relics);
             veh_id_def = stack_fix(veh_at(tx, ty));
-            if (veh_id_def >= 0 && stack_kill_check(veh_id_def) == 0) {
-                battle_kill_stack(veh_id_def, &num_killed, &num_relics, &credits_income, veh_id_atk, faction_id_atk);
+            if (veh_id_def >= 0 && stack_kill_check(veh_id_def, faction_id_spare) == 0) { // [WTP]
+                battle_kill_stack(veh_id_def, &num_killed, &num_relics, &credits_income, veh_id_atk, faction_id_atk,
+                    faction_id_spare); // [WTP]
                 num_damaged = 0;
             }
         }

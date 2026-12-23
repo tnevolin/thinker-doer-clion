@@ -16,6 +16,7 @@
 #include "wtp_aiMoveFormer.h"
 #include "wtp_aiHurry.h"
 #include "wtp_aiMoveColony.h"
+#include "wtp_aiMoveTransport.h"
 #include "move.h"
 
 // global statistics
@@ -54,7 +55,8 @@ double techStealGain;
 
 // sea transport parameters by sea cluster
 
-robin_hood::unordered_flat_map<int, double> seaTransportDemands;
+// the passenger arrival total of each sea cluster with the transports it has, computed when first needed
+robin_hood::unordered_flat_map<int, double> seaTransportClearTurns;
 
 // military power in count of existing and potential military units cost
 robin_hood::unordered_flat_map<int, double> militaryPowers;
@@ -128,8 +130,7 @@ void productionStrategy()
 	populateFactionProductionData();
 	evaluateGlobalColonyDemand();
 	populateColonyCoverageData();
-	evaluateNavalInvasionTransportDemand();
-	evaluateGlobalSeaTransportDemand();
+	seaTransportClearTurns.clear();
 
 	// set production
 	
@@ -372,126 +373,6 @@ void populateColonyCoverageData()
 
 	averageBaseTerritory = (baseCount > 0 ? static_cast<double>(ownedTileCount) / static_cast<double>(baseCount) : 0.0);
 
-}
-
-/*
-Estimates Thinker's naval invasion troop-lift demand and folds it into the same sea transport
-request counters WTP's own colony/former/crawler transit requests use, so
-evaluateGlobalSeaTransportDemand() naturally builds more transports when an invasion needs
-them, without a second, parallel demand-tracking mechanism.
-
-Deliberately approximate: this is a ballpark headcount, not a precise schedule. It counts the
-faction's own land combat/probe vehicles Thinker's own invasion_unit() considers part of the
-invasion - the same population combat_move's landing_unit flag marches to the staging point -
-rather than only those that have already physically arrived there, so the demand signal has
-lead time instead of lagging behind troop movement by the several turns marching takes.
-
-Colony pods are deliberately excluded: WPN_COLONY_MODULE is in MANAGED_UNIT_TYPES, so colony
-pod movement is WTP's own moveColonyStrategy, not Thinker's colony_move - their transport
-needs already flow through the existing transit request mechanism.
-
-Runs after this turn's movement in the previous turn (production for turn N follows movement
-for turn N-1), so Thinker's invasion plan and troop positioning are already settled, not
-still being computed, by the time this reads them.
-*/
-void evaluateNavalInvasionTransportDemand()
-{
-	Profiling::start("evaluateNavalInvasionTransportDemand", "productionStrategy");
-
-	AIPlans &p = plans[aiFactionId];
-
-	// no active invasion plan
-
-	if (p.naval_start_x < 0)
-	{
-		Profiling::stop("evaluateNavalInvasionTransportDemand");
-		return;
-	}
-
-	MAP *navalStartTile = getMapTile(p.naval_start_x, p.naval_start_y);
-
-	if (navalStartTile == nullptr)
-	{
-		Profiling::stop("evaluateNavalInvasionTransportDemand");
-		return;
-	}
-
-	int seaCluster = getSeaCluster(navalStartTile);
-
-	for (int vehicleId : aiData.vehicleIds)
-	{
-		VEH *vehicle = getVehicle(vehicleId);
-
-		if (vehicle->triad() != TRIAD_LAND)
-			continue;
-
-		if (!isCombatVehicle(vehicleId) && !isProbeVehicle(vehicleId))
-			continue;
-
-		if (!invasion_unit(vehicleId))
-			continue;
-
-		aiData.addSeaTransportRequest(seaCluster);
-
-	}
-
-	Profiling::stop("evaluateNavalInvasionTransportDemand");
-
-}
-
-void evaluateGlobalSeaTransportDemand()
-{
-	Profiling::start("evaluateGlobalSeaTransportDemand", "productionStrategy");
-
-	debug("evaluateGlobalSeaTransportDemand - %s\n", getMFaction(aiFactionId)->noun_faction);
-	
-	// reset demands
-	
-	seaTransportDemands.clear();
-	
-	// demand and best base by cluster
-	
-	int transportFoilSpeed = getUnitSpeed(aiFactionId, BSC_TRANSPORT_FOIL);
-	
-	for (robin_hood::pair<int, int> seaTransportRequestCountEntry : aiData.seaTransportRequestCounts)
-	{
-		int seaCluster = seaTransportRequestCountEntry.first;
-		int seaTransportRequestCount = seaTransportRequestCountEntry.second;
-		
-		// demand
-		
-		double transportationCoverage = 0.0;
-		
-		for (int vehicleId : aiData.seaTransportVehicleIds[seaCluster])
-		{
-			int vehicleSpeed = getVehicleSpeed(vehicleId);
-			int remainingCapacity = getTransportRemainingCapacity(vehicleId);
-			
-			// adjust value for capacity and speed
-			
-			transportationCoverage += 0.5 * remainingCapacity * (static_cast<double>(vehicleSpeed) / static_cast<double>(transportFoilSpeed));
-			
-		}
-		
-		seaTransportDemands[seaCluster] = std::max(0.0, static_cast<double>(seaTransportRequestCount) - transportationCoverage);
-		
-	}
-	
-//	if (DEBUG)
-//	{
-//		for (robin_hood::pair<int, double> seaTransportDemandEntry : seaTransportDemands)
-//		{
-//			int cluster = seaTransportDemandEntry.first;
-//			double demand = seaTransportDemandEntry.second;
-//			
-//			debug("%2d %5.2f\n", cluster, demand);
-//			
-//		}
-//		
-//	}
-	
-	Profiling::stop("evaluateGlobalSeaTransportDemand");
-	
 }
 
 void populateWarRegions()
@@ -1859,6 +1740,21 @@ void evaluatePrototypingFacilities()
 	
 }
 
+/*
+The unit can reach a tile next to the destination: the way to a base of others ends there.
+*/
+static bool isUnitDestinationReachableAdjacent(int unitId, MAP const *org, MAP const *dst)
+{
+	for (TileInfo *adjacentTileInfo : aiData.getTileInfo(dst).adjacentTileInfos)
+	{
+		if (isUnitDestinationReachable(unitId, org, adjacentTileInfo->tile))
+			return true;
+	}
+	
+	return false;
+	
+}
+
 void evaluateDefensiveProbeUnits()
 {
 	Profiling::start("evaluateDefensiveProbeUnits", "suggestBaseProduction");
@@ -1902,8 +1798,11 @@ void evaluateDefensiveProbeUnits()
 			if (targetBaseProbeData.isSatisfied(false))
 				continue;
 			
+			if (!isUnitDestinationReachable(unitId, baseTile, targetBaseTile))
+				continue;
+			
 			double travelTime = getUnitApproachTime(aiFactionId, unitId, baseTile, targetBaseTile);
-			double travelTimeCoefficient = getBaseThreatTravelTimeCoefficient(travelTime);
+			double travelTimeCoefficient = getDefenseTravelTimeCoefficient(travelTime);
 			
 			// probe
 			
@@ -2064,7 +1963,12 @@ void evaluateOffensiveProbeUnits()
 			if (isFriendly(aiFactionId, getBase(enemyBaseId)->faction_id))
 				continue;
 
-			travelTime = std::min(travelTime, getUnitApproachTime(aiFactionId, unitId, baseTile, getBaseMapTile(enemyBaseId)));
+			MAP *enemyBaseTile = getBaseMapTile(enemyBaseId);
+			
+			if (!isUnitDestinationReachableAdjacent(unitId, baseTile, enemyBaseTile))
+				continue;
+			
+			travelTime = std::min(travelTime, getUnitApproachTime(aiFactionId, unitId, baseTile, enemyBaseTile));
 
 		}
 
@@ -2203,7 +2107,7 @@ void evaluateExpansionUnits()
 				continue;
 			
 			// travel time
-
+			
 			double travelTime = getUnitApproachTime(aiFactionId, unitId, baseTile, tile);
 			
 			// yield score
@@ -2938,7 +2842,7 @@ Defended location a unit built at the base can protect: the unit can reach it.
 */
 static bool isDefenseLocationServed(int baseId, int unitId, MAP const *tile)
 {
-	return getUnitApproachTime(aiFactionId, unitId, getBaseMapTile(baseId), tile) != INF;
+	return isUnitDestinationReachable(unitId, getBaseMapTile(baseId), tile);
 }
 
 /*
@@ -3012,8 +2916,11 @@ void evaluateBaseDefenseUnits()
 				continue;
 			DefendData &targetDefendData = targetDefendDataIterator->second;
 			
+			if (!isUnitDestinationReachable(unitId, baseTile, targetBaseTile))
+				continue;
+			
 			double travelTime = getUnitApproachTime(aiFactionId, unitId, baseTile, targetBaseTile);
-			double travelTimeCoefficient = getBaseThreatTravelTimeCoefficient(travelTime);
+			double travelTimeCoefficient = getDefenseTravelTimeCoefficient(travelTime);
 			
 			// police
 			
@@ -3139,10 +3046,13 @@ void evaluateBunkerDefenseUnits()
 				continue;
 			DefendData &targetDefendData = targetDefendDataIterator->second;
 			
+			if (!isUnitDestinationReachable(unitId, baseTile, targetBunkerTile))
+				continue;
+			
 			double travelTime = getUnitApproachTime(aiFactionId, unitId, baseTile, targetBunkerTile);
 			if (travelTime == INF)
 				continue;
-			double travelTimeCoefficient = getBaseThreatTravelTimeCoefficient(travelTime);
+			double travelTimeCoefficient = getDefenseTravelTimeCoefficient(travelTime);
 			
 			// protection
 
@@ -3500,23 +3410,31 @@ void evaluateSeaTransport()
 		return;
 	}
 	
-	double seaTransportDemand = seaTransportDemands[baseSeaCluster];
-	
-	if (seaTransportDemand <= 0.0)
+	// more transports are built when the existing ones need too long to deliver everybody
+
+	auto clearTurnsIterator = seaTransportClearTurns.find(baseSeaCluster);
+
+	if (clearTurnsIterator == seaTransportClearTurns.end())
 	{
-		debug("seaTransportDemand <= 0.0\n");
+		clearTurnsIterator = seaTransportClearTurns.emplace(baseSeaCluster, getSeaTransportClearTurns(baseSeaCluster)).first;
+	}
+
+	double clearTurns = clearTurnsIterator->second;
+
+	if (clearTurns <= conf.ai_production_transport_clear_turns)
+	{
+		debug("\tthe transports deliver everybody in %5.1f turns\n", clearTurns);
 		Profiling::stop("evaluateSeaTransport");
 		return;
 	}
-	
-	// transport priority is proportional to the demand: the more cargo waits, the more urgent the transport is
+
+	// the excess over the accepted time, in multiples of it; the most with passengers and no transport
+
+	constexpr double MAX_EXCESS = 3.0;
+	double excess = clearTurns == INF ? MAX_EXCESS : std::min(MAX_EXCESS, clearTurns / std::max(1.0, conf.ai_production_transport_clear_turns) - 1.0);
 
 	double unitPriorityCoefficient = getUnitPriorityCoefficient(baseId, unitId);
-	double priority =
-		conf.ai_production_transport_priority
-		* seaTransportDemand
-		* unitPriorityCoefficient
-	;
+	double priority = unitPriorityCoefficient * conf.ai_production_transport_priority * excess;
 
 	productionDemand.addItemPriority(unitId, priority);
 
@@ -3524,14 +3442,14 @@ void evaluateSeaTransport()
 	(
 		"\t%-32s"
 		" priority=%5.2f   |"
-		" seaTransportDemand=%5.2f"
-		" conf.ai_production_transport_priority=%5.2f"
+		" clearTurns=%6.1f"
+		" excess=%5.2f"
 		" unitPriorityCoefficient=%5.2f"
 		"\n"
 		, getUnit(unitId)->name
 		, priority
-		, seaTransportDemand
-		, conf.ai_production_transport_priority
+		, clearTurns == INF ? -1.0 : clearTurns
+		, excess
 		, unitPriorityCoefficient
 	);
 

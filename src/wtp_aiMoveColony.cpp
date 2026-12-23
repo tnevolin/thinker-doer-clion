@@ -391,7 +391,7 @@ void analyzeBasePlacementSites()
 			// estimate it as range
 			// plus transfer cost if different clusters
 			
-			double travelTime = getVehicleTravelTime(vehicleId, tile, false);
+			double travelTime = getVehicleTravelTime(vehicleId, tile);
 			if (travelTime == INF)
 				continue;
 			double travelTimeCoefficient = getExponentialCoefficient(expantionTravelTimeScale, travelTime);
@@ -469,7 +469,7 @@ void analyzeBasePlacementSites()
 		{
 			MAP *destination = destinations.at(destinationIndex);
 			
-			double travelTime = getVehicleTravelTime(vehicleId, destination, false);
+			double travelTime = getVehicleTravelTime(vehicleId, destination);
 			travelTimes.at(destinations.size() * vehicleIndex + destinationIndex) = travelTime;
 			
 			debug
@@ -643,11 +643,11 @@ double getBuildSiteBaseGain(MAP *buildSite)
 		
 	}
 	
+	Profiling::stop("summarize tile yield scores");
+
 	if (yieldInfos.empty())
 		return 0.0;
-	
-	Profiling::stop("summarize tile yield scores");
-	
+
 	// sort scores
 	
 	Profiling::start("sort scores", "moveColonyStrategy");

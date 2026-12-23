@@ -251,6 +251,68 @@ void __cdecl stack_sort_2(int veh_id) {
     stack_put(veh_id_put, x, y);
 }
 
+// [WTP]
+/*
+Units of one tile need not be of one faction: pact partners share it, and an attacker can be at war with one of them
+and not with another. An attack touches only the hostile units.
+*/
+bool is_attack_hostile(int faction_id_atk, int faction_id_def) {
+    return faction_id_atk != faction_id_def
+        && (!faction_id_atk || !faction_id_def || at_war(faction_id_atk, faction_id_def));
+}
+
+// The unit of the stack a move against the tile deals with: a hostile one if there is any,
+// else one that is not friendly, else veh_id itself.
+int stack_attack_target(int veh_id, int faction_id_atk) {
+    if (veh_id < 0 || is_attack_hostile(faction_id_atk, Vehs[veh_id].faction_id)) {
+        return veh_id;
+    }
+    int unfriendly_id = -1;
+    for (int i = veh_top(veh_id); i >= 0; i = Vehs[i].next_veh_id_stack) {
+        int faction_id = Vehs[i].faction_id;
+        if (is_attack_hostile(faction_id_atk, faction_id)) {
+            return i;
+        }
+        if (faction_id != faction_id_atk && !has_pact(faction_id_atk, faction_id)
+        && (unfriendly_id < 0 || i == veh_id)) {
+            unfriendly_id = i;
+        }
+    }
+    return unfriendly_id >= 0 ? unfriendly_id : veh_id;
+}
+
+// The stack holds both units hostile to the attacker and units it leaves untouched.
+bool stack_is_mixed(int veh_id, int faction_id_atk) {
+    if (veh_id < 0) {
+        return false;
+    }
+    bool hostile = false;
+    bool other = false;
+    for (int i = veh_top(veh_id); i >= 0; i = Vehs[i].next_veh_id_stack) {
+        (is_attack_hostile(faction_id_atk, Vehs[i].faction_id) ? hostile : other) = true;
+    }
+    return hostile && other;
+}
+
+// faction_id_atk: the attacker of a mixed stack or -1 for any other fight
+bool non_pact_unit_at(int x, int y, int faction_id) {
+    int veh_id = veh_at(x, y);
+    if (veh_id < 0) {
+        return false;
+    }
+    for (int i = veh_top(veh_id); i >= 0; i = Vehs[i].next_veh_id_stack) {
+        if (Vehs[i].faction_id != faction_id && !has_pact(faction_id, Vehs[i].faction_id)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool is_spared(int faction_id_atk, int veh_id) {
+    return faction_id_atk >= 0 && !is_attack_hostile(faction_id_atk, Vehs[veh_id].faction_id);
+}
+//
+
 int __cdecl stack_fix(int veh_id) {
     if (veh_id < 0 || !*MultiplayerActive
     || (Vehs[veh_id].next_veh_id_stack < 0 && Vehs[veh_id].prev_veh_id_stack < 0)) {
@@ -916,11 +978,17 @@ int battle_kill(int veh_id, int* num_killed, int* num_relics, int* num_credits, 
     if (num_killed) {
         ++(*num_killed);
     }
+    // [WTP]
+    // route through WTP's veh_kill wrapper
+    /*
     veh_kill(veh_id);
+    */
+    wtp_mod_veh_kill(veh_id);
+    //
     return 1;
 }
 
-void battle_kill_stack(int veh_id, int* num_killed, int* num_relics, int* num_credits, int veh_id_atk, int faction_id_atk) {
+void battle_kill_stack(int veh_id, int* num_killed, int* num_relics, int* num_credits, int veh_id_atk, int faction_id_atk, int faction_id_spare) {
     if (veh_id < 0) {
         return;
     }
@@ -928,6 +996,12 @@ void battle_kill_stack(int veh_id, int* num_killed, int* num_relics, int* num_cr
     int atk_id = veh_id_atk;
     while (cur_id >= 0) {
         int next_id = Vehs[cur_id].next_veh_id_stack;
+        // [WTP]
+        if (is_spared(faction_id_spare, cur_id)) {
+            cur_id = next_id;
+            continue;
+        }
+        //
         if (battle_kill(cur_id, num_killed, num_relics, num_credits, atk_id, faction_id_atk)) {
             if (atk_id > cur_id) {
                 --atk_id;
@@ -2042,7 +2116,13 @@ int __cdecl mod_study_artifact(int veh_id) {
             return 0;
         }
     }
+    // [WTP]
+    // route through WTP's veh_kill wrapper
+    /*
     veh_kill(veh_id);
+    */
+    wtp_mod_veh_kill(veh_id);
+    //
     draw_tile(x, y, 2);
     if (faction_id == *CurrentPlayerFaction) {
         FX_play(Sounds, 35);

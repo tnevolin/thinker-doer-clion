@@ -167,6 +167,22 @@ Loaded transport then computes unload location closest to passenger destination 
 When at or next unload location it stops and explicitly commands passenger to unboard to unload location.
 
 */
+int finishVehicleTurn(int vehicleId)
+{
+	mod_veh_skip(vehicleId);
+	return EM_DONE;
+}
+
+int carryOutVehicleOrder()
+{
+	return EM_SYNC;
+}
+
+int leaveVehicleForNow()
+{
+	return EM_DONE;
+}
+
 int lastEnemyMoveVehicleId = -1;
 int lastEnemyMoveVehicleX = -1;
 int lastEnemyMoveVehicleY = -1;
@@ -217,7 +233,7 @@ int enemyMoveVehicle(int vehicleId)
 			if (isDefensiveProbeVehicle(vehicleId))
 			{
 				setVehicleOrder(vehicleId, ORDER_HOLD);
-				return EM_DONE;
+				return finishVehicleTurn(vehicleId);
 			}
 
 			break;
@@ -232,7 +248,7 @@ int enemyMoveVehicle(int vehicleId)
 		// the vehicle has no moves left: it is done
 		
 		if (getVehicleRemainingMoves(vehicleId) <= 0)
-			return EM_DONE;
+			return leaveVehicleForNow();
 		
 	}
 	
@@ -337,6 +353,21 @@ bool transitVehicle(Task  task)
 
 }
 
+/*
+Whether the vehicle gets to the destination clearly sooner by sea than by walking.
+The travel time is that of the best way, by land or by sea.
+*/
+static bool isFerryFaster(int vehicleId, MAP *destination)
+{
+	double travelTime = getVehicleTravelTime(vehicleId, destination);
+	
+	if (travelTime == INF)
+		return false;
+	
+	return getVehicleLandTravelTime(vehicleId, destination, FERRY_ADVANTAGE * travelTime) == INF;
+	
+}
+
 // pass copy
 bool transitLandVehicle(Task task)
 {
@@ -386,7 +417,12 @@ bool transitLandVehicle(Task task)
 		return true;
 		
 	}
-	else if (!vehicleTileInfo.ocean && isSameLandCluster(vehicleTile, destination)) // vehicle is on land and is moving to same land cluster
+	
+	// the vehicle is on the landmass of the destination: it walks unless the sea is clearly faster
+	
+	bool sameLandmass = !vehicleTileInfo.ocean && isSameLandCluster(vehicleTile, destination);
+	
+	if (sameLandmass && !isFerryFaster(vehicleId, destination))
 	{
 		setTask(task);
 		return true;
@@ -401,9 +437,20 @@ bool transitLandVehicle(Task task)
 		// find pickup transfer
 		
 		Transfer transfer = getOptimalPickupTransfer(vehicleTile, destination);
-		
+
 		if (!transfer.valid())
+		{
+			// no ferry: the vehicle walks if it can
+			
+			if (sameLandmass)
+			{
+				setTask(task);
+				return true;
+			}
+			
 			return false;
+			
+		}
 		
 		// handle transit
 		
@@ -412,11 +459,22 @@ bool transitLandVehicle(Task task)
 		// request transportation if the passenger reaches the stop this turn: the transport does not wait a turn for the request
 		// a passenger further away does not ask for a transport yet, otherwise the transports travel for passengers that are far from ready
 		
-		double readyTime = vehicleTile == transfer.passengerStop ? 0.0 : getVehicleTravelTime(vehicleId, transfer.passengerStop, false);
+		double readyTime = vehicleTile == transfer.passengerStop ? 0.0 : getVehicleTravelTime(vehicleId, transfer.passengerStop);
 		
 		if (readyTime <= 1.0)
 		{
 			aiData.transportControl.transitRequests.emplace_back
+			(
+				vehicleId,
+				transfer.transportStop,
+				destination,
+				task.priority,
+				readyTime
+			);
+		}
+		else if (readyTime != INF)
+		{
+			aiData.transportControl.upcomingRequests.emplace_back
 			(
 				vehicleId,
 				transfer.transportStop,
@@ -710,7 +768,11 @@ Transfer getOptimalPickupTransfer(MAP  *org, MAP  *dst)
 	{
 		int orgCluster = getCluster(org);
 		
-		for (int firstConnectedCluster : getFirstConnectedClusters(org, dst))
+		// to another landmass: the seas on the way to it; within the landmass: every sea it touches
+		
+		robin_hood::unordered_flat_set<int> &pickupSeaClusters = orgCluster == getCluster(dst) ? getConnectedClusters(orgCluster) : getFirstConnectedClusters(org, dst);
+		
+		for (int firstConnectedCluster : pickupSeaClusters)
 		{
 			std::vector<Transfer> &firstConnectedClusterTransfers = getTransfers(orgCluster, firstConnectedCluster);
 			transfers.insert(transfers.end(), firstConnectedClusterTransfers.begin(), firstConnectedClusterTransfers.end());
@@ -743,11 +805,18 @@ Transfer getOptimalPickupTransfer(MAP  *org, MAP  *dst)
 
 Transfer getOptimalDropoffTransfer(MAP  *org, MAP  *dst, int  passengerVehicleId, int  transportVehicleId)
 {
+	return getOptimalDropoffTransferForSpeed(org, dst, passengerVehicleId, getVehicleSpeed(transportVehicleId));
+}
+
+/*
+The transport is given by its speed only: it does not have to exist.
+*/
+Transfer getOptimalDropoffTransferForSpeed(MAP  *org, MAP  *dst, int  passengerVehicleId, int  transportSpeed)
+{
 	debug("getOptimalDropoffTransfer %s -> %s\n", getLocationString(org), getLocationString(dst));
 	
 	TileInfo &dstTileInfo = aiData.getTileInfo(dst);
 	int passengerSpeed = getVehicleSpeed(passengerVehicleId);
-	int transportSpeed = getVehicleSpeed(transportVehicleId);
 	
 	// populate available transfers
 	
@@ -761,9 +830,11 @@ Transfer getOptimalDropoffTransfer(MAP  *org, MAP  *dst, int  passengerVehicleId
 	}
 	else // all other cases
 	{
-		int orgCluster = getCluster(org);
+		// the origin is where the transport is: a port is a part of its sea
 		
-		for (int firstConnectedCluster : getFirstConnectedClusters(org, dst))
+		int orgCluster = getSeaCluster(org);
+		
+		for (int firstConnectedCluster : getFirstConnectedClusters(orgCluster, getCluster(dst)))
 		{
 			std::vector<Transfer> &firstConnectedClusterTransfers = getTransfers(firstConnectedCluster, orgCluster);
 			transfers.insert(transfers.end(), firstConnectedClusterTransfers.begin(), firstConnectedClusterTransfers.end());
@@ -819,65 +890,6 @@ Transfer getOptimalDropoffTransfer(MAP  *org, MAP  *dst, int  passengerVehicleId
 	
 }
 
-/*
-Sends vehicle along safest travel waypoints.
-*/
-void setSafeMoveTo(int vehicleId, MAP const *destination)
-{
-	debug("setSafeMoveTo [%4d] -> %s\n", vehicleId, getLocationString(destination));
-	
-	MAP const *bestTile = destination;
-	double bestTileWeight = DBL_MAX;
-	
-	bool dangerous = false;
-	
-	Profiling::start("- setSafeMoveTo - getVehicleReachableLocations");
-	for (MoveAction &moveAction : getVehicleMoveActions(vehicleId, false))
-	{
-		MAP const *tile = moveAction.destination;
-		TileInfo &tileInfo = aiData.getTileInfo(tile);
-		
-		double danger = tileInfo.hostileDangerZone ? 1.0 : 0.0;
-		double distance = getEuqlideanDistance(const_cast<MAP *>(tile), const_cast<MAP *>(destination));
-		double weight = danger + 0.2 * distance;
-		
-		if (weight < bestTileWeight)
-		{
-			bestTile = tile;
-			bestTileWeight = weight;
-		}
-		
-//		debug
-//		(
-//			"%s"
-//			" danger=%5.2f"
-//			" distance=%5.2f"
-//			" weight=%5.2f"
-//			" dangerous=%d"
-//			" best=%d"
-//			"\n"
-//			, getLocationString(tile)
-//			, danger
-//			, distance
-//			, weight
-//			, dangerous
-//			, weight < bestTileWeight
-//		);
-	
-	}
-	Profiling::stop("- setSafeMoveTo - getVehicleReachableLocations");
-	
-	if (!dangerous || bestTile == destination)
-	{
-		setMoveTo(vehicleId, destination);
-	}
-	else
-	{
-		setMoveTo(vehicleId, std::vector<MAP *>{const_cast<MAP *>(bestTile), const_cast<MAP *>(destination)});
-	}
-	
-}
-
 /**
 Searches for item closest to origin within given realm withing given range.
 realm: 0 = land, 1 = ocean, 2 = both
@@ -925,7 +937,7 @@ MapDoubleValue findClosestMonolith(int vehicleId, int maxSearchRange, bool avoid
 		
 		// get travel time
 		
-		double travelTime = getVehicleTravelTime(vehicleId, tile, false);
+		double travelTime = getVehicleTravelTime(vehicleId, tile);
 		if (travelTime == INF)
 			continue;
 		
@@ -1150,21 +1162,6 @@ int setMoveTo(int vehicleId, MAP const *destination)
 		}
 
 	}
-
-    return EM_SYNC;
-
-}
-
-int setMoveTo(int vehicleId, std::vector<MAP *> waypoints)
-{
-    VEH* vehicle = getVehicle(vehicleId);
-
-    debug("setMoveTo %s -> waypoints\n", getLocationString({vehicle->x, vehicle->y}));
-
-	setVehicleWaypoints(vehicleId, waypoints);
-    vehicle->order = ORDER_MOVE_TO;
-    vehicle->status_icon = 'G';
-    vehicle->movement_turns = 0;
 
     return EM_SYNC;
 

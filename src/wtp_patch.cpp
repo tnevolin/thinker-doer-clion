@@ -2781,6 +2781,15 @@ void patch_veh_kill()
 	write_call(0x0057D06F, static_cast<int>(reinterpret_cast<uintptr_t>(wtp_mod_veh_kill))); // study_artifact
 	write_call(0x00589126, static_cast<int>(reinterpret_cast<uintptr_t>(wtp_mod_veh_kill))); // alien_start
 	write_call(0x005B33EA, static_cast<int>(reinterpret_cast<uintptr_t>(wtp_mod_veh_kill))); // eliminate_player
+	write_call(0x004C9936, static_cast<int>(reinterpret_cast<uintptr_t>(wtp_mod_veh_kill))); // action_build
+	write_call(0x00591639, static_cast<int>(reinterpret_cast<uintptr_t>(wtp_mod_veh_kill))); // alt_set
+	write_call(0x005970B1, static_cast<int>(reinterpret_cast<uintptr_t>(wtp_mod_veh_kill))); // order_veh
+	write_call(0x005985FC, static_cast<int>(reinterpret_cast<uintptr_t>(wtp_mod_veh_kill))); // order_veh
+	write_call(0x005A3C7A, static_cast<int>(reinterpret_cast<uintptr_t>(wtp_mod_veh_kill))); // success_rates
+	write_call(0x005A4771, static_cast<int>(reinterpret_cast<uintptr_t>(wtp_mod_veh_kill))); // success_rates
+	write_call(0x005B0D42, static_cast<int>(reinterpret_cast<uintptr_t>(wtp_mod_veh_kill))); // scenario_setup
+	write_call(0x005B9560, static_cast<int>(reinterpret_cast<uintptr_t>(wtp_mod_veh_kill))); // stack_kill
+	write_call(0x005C0C1F, static_cast<int>(reinterpret_cast<uintptr_t>(wtp_mod_veh_kill))); // kill
 
 }
 

@@ -96,7 +96,7 @@ void moveArtifactStrategy()
 			
 			// travelTime
 			
-			double travelTime = getVehicleTravelTime(vehicleId, baseTile, false);
+			double travelTime = getVehicleTravelTime(vehicleId, baseTile);
 			if (travelTime == INF)
 				continue;
 			
@@ -161,7 +161,7 @@ void moveArtifactStrategy()
 			
 			// travelTime
 			
-			double travelTime = getVehicleTravelTime(vehicleId, baseTile, false);
+			double travelTime = getVehicleTravelTime(vehicleId, baseTile);
 			if (travelTime == INF)
 				continue;
 			

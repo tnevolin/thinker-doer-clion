@@ -3547,23 +3547,6 @@ bool isCoast(MAP *tile)
 
 }
 
-bool isOceanRegionCoast(int x, int y, int oceanRegion)
-{
-	MAP *tile = getMapTile(x, y);
-
-	if (is_ocean(tile))
-		return false;
-
-	for (MAP *adjacentTile : getBaseAdjacentTiles(x, y, false))
-	{
-		if (is_ocean(adjacentTile) && adjacentTile->region == oceanRegion)
-			return true;
-	}
-
-	return false;
-
-}
-
 /*
 Returns vehicle in the same stack and attached for give transport.
 */
@@ -3612,30 +3595,6 @@ bool isVehicleAtLocation(int vehicleId, MAP *tile)
 {
 	assert(isOnMap(tile));
 	return isVehicleAtLocation(vehicleId, getX(tile), getY(tile));
-}
-
-std::vector<int> getFactionLocationVehicleIds(int factionId, MAP *tile)
-{
-	std::vector<int> vehicleIds;
-
-	for (int vehicleId = 0; vehicleId < *VehCount; vehicleId++)
-	{
-		VEH *vehicle = getVehicle(vehicleId);
-
-		if
-		(
-			vehicle->faction_id == factionId
-			&&
-			isVehicleAtLocation(vehicleId, tile)
-		)
-		{
-			vehicleIds.push_back(vehicleId);
-		}
-
-	}
-
-	return vehicleIds;
-
 }
 
 /*
@@ -3780,29 +3739,6 @@ bool isPodPoppingUnit(int unitId)
 bool isPodPoppingVehicle(int vehicleId)
 {
 	return isPodPoppingUnit(Vehs[vehicleId].unit_id);
-}
-
-/*
-Checks if location is targetted by any vehicle.
-*/
-bool isTargettedLocation(MAP *tile)
-{
-	assert(isOnMap(tile));
-
-	int x = getX(tile);
-	int y = getY(tile);
-
-	for (int vehicleId = 0; vehicleId < *VehCount; vehicleId++)
-	{
-		VEH *vehicle = getVehicle(vehicleId);
-
-		if (vehicle->order == ORDER_MOVE_TO && vehicle->x == x && vehicle->y == y)
-			return true;
-
-	}
-
-	return false;
-
 }
 
 /*
@@ -4986,47 +4922,6 @@ double getAlienMoraleMultiplier()
 	// compute morale modifier
 
 	return getMoraleMultiplier(morale);
-
-}
-
-/*
-Finds nearest land location owned by faction.
-*/
-MAP *getNearestLandTerritory(int x, int y, int factionId)
-{
-	MAP *nearestTerritory = nullptr;
-	int minRange = INT_MAX;
-
-	for (MAP *tile = *MapTiles; tile < *MapTiles + *MapAreaTiles; tile++)
-	{
- 	int mapX = getX(tile);
-		int mapY = getY(tile);
-
-		// land
-
-		if (is_ocean(tile))
-			continue;
-
-		// faction owned
-
-		if (tile->owner != factionId)
-			continue;
-
-		// get range
-
-		int range = map_range(x, y, mapX, mapY);
-
-		// update best spot
-
-		if (range < minRange)
-		{
-			nearestTerritory = tile;
-			minRange = range;
-		}
-
-	}
-
-	return nearestTerritory;
 
 }
 
@@ -6591,40 +6486,6 @@ bool isBombardmentUnit(int unitId)
 bool isBombardmentVehicle(int vehicleId)
 {
 	return isSurfaceVehicle(vehicleId) && !isArtilleryVehicle(vehicleId);
-}
-
-void setVehicleWaypoints(int vehicleId,  std::vector<MAP *> waypoints)
-{
-	VEH *vehicle = getVehicle(vehicleId);
-
-	if (!waypoints.empty())
-	{
- 	vehicle->waypoint_x[0] = static_cast<int16_t>(getX(waypoints.at(0)));
-		vehicle->waypoint_y[0] = static_cast<int16_t>(getY(waypoints.at(0)));
-	}
-	if (waypoints.size() >= 2)
-	{
- 	vehicle->waypoint_x[1] = static_cast<int16_t>(getX(waypoints.at(1)));
-		vehicle->waypoint_y[1] = static_cast<int16_t>(getY(waypoints.at(1)));
-	}
-	if (waypoints.size() >= 3)
-	{
- 	vehicle->waypoint_x[2] = static_cast<int16_t>(getX(waypoints.at(2)));
-		vehicle->waypoint_y[2] = static_cast<int16_t>(getY(waypoints.at(2)));
-	}
-	if (waypoints.size() >= 4)
-	{
- 	vehicle->waypoint_x[3] = static_cast<int16_t>(getX(waypoints.at(3)));
-		vehicle->waypoint_y[3] = static_cast<int16_t>(getY(waypoints.at(3)));
-	}
-
-	// the waypoint count is the number of intermediate waypoints, the destination follows them
-
-	if (!waypoints.empty())
-	{
-		vehicle->waypoint_count = static_cast<uint8_t>(std::min<size_t>(waypoints.size(), 4) - 1);
-	}
-
 }
 
 /*

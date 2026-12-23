@@ -197,7 +197,6 @@ void Data::clear()
 	// clear lists used in other functions
 
 	production.clear();
-	seaTransportRequestCounts.clear();
 	transportControl.clear();
 	tasks.clear();
 	taskedVehiclePad0s.clear();
@@ -1900,13 +1899,96 @@ bool DefendData::isDefenderVehicleExist(int vehicleId)
 }
 
 /*
+The attacker scale of the reserved mark: the attacker counts are already at the required mark, the reserve is a share of it.
+*/
+static double getReserveScale()
+{
+	return 1.0 + std::max(0.0, conf.ai_base_defense_reserve);
+}
+
+/*
 Defenders are sufficient if they survive the attack or there is no attack.
 Attackers that cannot attack any defender are not a threat.
+The plan is sufficient at the reserved mark.
 */
 bool DefendData::isSufficient()
 {
 	this->compute();
 	return this->sufficient;
+}
+
+/*
+Same for the present defense: the defenders standing at the location, at the required mark.
+*/
+bool DefendData::isPresentSufficient()
+{
+	this->computePresent();
+	return this->presentSufficient;
+}
+
+/*
+Same for the production view at the reserved mark: the assigned defenders that arrive within PRODUCTION_ARRIVAL_TIME.
+*/
+bool DefendData::isProductionSufficient()
+{
+	this->computeProduction();
+	return this->productionSufficient;
+}
+
+/*
+The multiple of the attacker counts the present defense is still sufficient against: 1 = exactly sufficient, 2 = holds twice the threat.
+Found by doubling, then halving the interval. Capped at THREAT_MULTIPLE_MAX: a defense the attackers cannot hurt holds any multiple.
+For the measurement of the defense (journal), not for decisions.
+*/
+double DefendData::getPresentThreatMultiple()
+{
+	constexpr double THREAT_MULTIPLE_MAX = 1024.0;
+	constexpr int BISECTION_STEPS = 12;
+
+	if (this->attackers.empty())
+		return THREAT_MULTIPLE_MAX;
+
+	auto isSufficientAt = [&](double multiple)
+	{
+		DefendData scaled = *this;
+		for (DefendDataAttacker &attacker : scaled.attackers)
+		{
+			attacker.count *= multiple;
+		}
+		scaled.invalidate();
+		return scaled.isPresentSufficient();
+	};
+
+	double low = 0.0;
+	double high = 1.0;
+
+	while (isSufficientAt(high))
+	{
+		low = high;
+		high *= 2.0;
+
+		if (high > THREAT_MULTIPLE_MAX)
+			return THREAT_MULTIPLE_MAX;
+
+	}
+
+	for (int step = 0; step < BISECTION_STEPS; step++)
+	{
+		double middle = 0.5 * (low + high);
+
+		if (isSufficientAt(middle))
+		{
+			low = middle;
+		}
+		else
+		{
+			high = middle;
+		}
+
+	}
+
+	return 0.5 * (low + high);
+
 }
 
 /*
@@ -1916,7 +1998,25 @@ bool DefendData::isSufficientWithin(double maxArrivalTime)
 {
 	DefendOutcome outcome = this->simulate(nullptr, -1, maxArrivalTime);
 
-	return outcome.finished && (outcome.defenderAlive || !outcome.attackerAlive);
+	return this->isOutcomeSufficient(outcome);
+
+}
+
+/*
+Strength of the defense by the defenders that are at the location or arrive within the given time: the attacker power they destroy.
+A sufficient defense counts as destroying all of it, so two defenses are compared by this number alone.
+*/
+double DefendData::getDefenseStrength(double maxArrivalTime)
+{
+	DefendOutcome outcome = this->simulate(nullptr, -1, maxArrivalTime);
+
+	if (!outcome.finished)
+		return 0.0;
+
+	if (this->isOutcomeSufficient(outcome))
+		return this->getAttackerPower();
+
+	return outcome.attackerPowerLost;
 
 }
 
@@ -1963,7 +2063,7 @@ double DefendData::getVehicleEfficiency(int vehicleId)
 
 	if (exists)
 	{
-		DefendOutcome outcomeWithout = this->simulate(nullptr, vehicleId);
+		DefendOutcome outcomeWithout = this->simulate(nullptr, vehicleId, DBL_MAX, getReserveScale());
 
 		if (!outcomeWithout.finished)
 			return 0.0;
@@ -1973,18 +2073,23 @@ double DefendData::getVehicleEfficiency(int vehicleId)
 	}
 
 	DefendDataDefender candidate = this->createVehicleDefender(vehicleId);
-	DefendOutcome outcomeWith = this->simulate(&candidate, exists ? vehicleId : -1);
+	DefendOutcome outcomeWith = this->simulate(&candidate, exists ? vehicleId : -1, DBL_MAX, getReserveScale());
 
-	return outcomeWith.finished ? computeDefendEfficiency(outcomeWith, attackerPowerLostWithout) : 0.0;
+	if (!outcomeWith.finished)
+		return 0.0;
+
+	return computeDefendEfficiency(outcomeWith, attackerPowerLostWithout);
 
 }
 
 /*
-Same for a hypothetical healthy unit with the given morale multiplier.
+Efficiency of a hypothetical healthy unit with the given morale multiplier, a unit to be built.
+It is added to the production view at the reserved mark: a defender arriving later does not count, so a location covered only by a far defender keeps asking for one.
+Zero if the production view is sufficient at the reserved mark.
 */
 double DefendData::getUnitEfficiency(int factionId, int unitId, double morale)
 {
-	if (this->isSufficient())
+	if (this->isProductionSufficient())
 		return 0.0;
 
 	auto key = std::make_tuple(factionId, unitId, morale);
@@ -1993,9 +2098,9 @@ double DefendData::getUnitEfficiency(int factionId, int unitId, double morale)
 		return iterator->second;
 
 	DefendDataDefender candidate = this->createUnitDefender(factionId, unitId, morale);
-	DefendOutcome outcomeWith = this->simulate(&candidate, -1);
+	DefendOutcome outcomeWith = this->simulate(&candidate, -1, PRODUCTION_ARRIVAL_TIME, getReserveScale());
 
-	double efficiency = outcomeWith.finished ? computeDefendEfficiency(outcomeWith, this->attackerPowerLost) : 0.0;
+	double efficiency = outcomeWith.finished ? computeDefendEfficiency(outcomeWith, this->productionAttackerPowerLost) : 0.0;
 
 	this->unitEfficiencies.emplace(key, efficiency);
 
@@ -2056,9 +2161,19 @@ DefendDataDefender DefendData::createUnitDefender(int factionId, int unitId, dou
 
 }
 
+/*
+The defense holds: the attack ends with a defender alive or no attacker alive.
+*/
+bool DefendData::isOutcomeSufficient(DefendOutcome const &outcome) const
+{
+	return outcome.finished && (outcome.defenderAlive || !outcome.attackerAlive);
+}
+
 void DefendData::invalidate()
 {
 	this->computed = false;
+	this->presentComputed = false;
+	this->productionComputed = false;
 	this->unitEfficiencies.clear();
 }
 
@@ -2067,7 +2182,7 @@ void DefendData::compute()
 	if (this->computed)
 		return;
 
-	DefendOutcome outcome = this->simulate(nullptr, -1);
+	DefendOutcome outcome = this->simulate(nullptr, -1, DBL_MAX, getReserveScale());
 
 	this->computed = true;
 	this->attackerPowerLost = outcome.attackerPowerLost;
@@ -2079,12 +2194,55 @@ void DefendData::compute()
 		return;
 	}
 
-	this->sufficient = outcome.defenderAlive || !outcome.attackerAlive;
+	this->sufficient = this->isOutcomeSufficient(outcome);
+
+}
+
+void DefendData::computePresent()
+{
+	if (this->presentComputed)
+		return;
+
+	DefendOutcome outcome = this->simulate(nullptr, -1, 0.0);
+
+	this->presentComputed = true;
+	this->presentAttackerPowerLost = outcome.attackerPowerLost;
+
+	if (!outcome.finished)
+	{
+		debug("ERROR: DefendData::computePresent did not finish.\n");
+		this->presentSufficient = false;
+		return;
+	}
+
+	this->presentSufficient = this->isOutcomeSufficient(outcome);
+
+}
+
+void DefendData::computeProduction()
+{
+	if (this->productionComputed)
+		return;
+
+	DefendOutcome outcome = this->simulate(nullptr, -1, PRODUCTION_ARRIVAL_TIME, getReserveScale());
+
+	this->productionComputed = true;
+	this->productionAttackerPowerLost = outcome.attackerPowerLost;
+
+	if (!outcome.finished)
+	{
+		debug("ERROR: DefendData::computeProduction did not finish.\n");
+		this->productionSufficient = false;
+		return;
+	}
+
+	this->productionSufficient = this->isOutcomeSufficient(outcome);
 
 }
 
 /*
 Simulates the attack on defenders, optionally with one more candidate defender or without one of the defender vehicles.
+The attacker counts are scaled by the attacker scale: 1 for the required mark, the reserve scale for the reserved mark.
 Works on copies: attackers and defenders are not changed.
 
 Strength model: damage is linear in strength, so attacker power and defender power (count * morale * health)
@@ -2099,7 +2257,7 @@ Flow:
 An interceptor is in range when it is assigned to the location; the assigning code does not assign interceptors to bunkers.
 Every engagement is assumed to be repeatable: an interceptor fights once per turn in the game, but the attack is not split into turns here.
 */
-DefendOutcome DefendData::simulate(DefendDataDefender const *candidate, int excludedVehicleId, double maxArrivalTime)
+DefendOutcome DefendData::simulate(DefendDataDefender const *candidate, int excludedVehicleId, double maxArrivalTime, double attackerScale)
 {
 	MAP const *defendTile = this->tile;
 
@@ -2115,8 +2273,8 @@ DefendOutcome DefendData::simulate(DefendDataDefender const *candidate, int excl
 		// attackers stand in the open
 		double minHealth = 1.0 - getMaxBombardmentDamage(attacker.triad, nullptr);
 
-		attackerFighters.push_back({attacker.factionId, attacker.unitId, attacker.triad, attacker.count, attacker.health, attacker.morale, minHealth, attacker.melee, attacker.artillery, attacker.bombardAir});
-		initialAttackerPower += attacker.getPower();
+		attackerFighters.push_back({attacker.factionId, attacker.unitId, attacker.triad, attackerScale * attacker.count, attacker.health, attacker.morale, minHealth, attacker.melee, attacker.artillery, attacker.bombardAir});
+		initialAttackerPower += attackerScale * attacker.getPower();
 
 	}
 
@@ -2458,11 +2616,6 @@ void EnemyStackInfo::addVehicle(int vehicleId)
 		
 	}
 	
-	if (isNeedlejetVehicle(vehicleId) && !isAtAirbase(vehicleId))
-	{
-		needlejetInFlight = true;
-	}
-	
 	if (isArtifactVehicle(vehicleId))
 	{
 		artifact = true;
@@ -2491,7 +2644,7 @@ bool EnemyStackInfo::isUnitCanMeleeAttackStack(int unitId, MAP *position) const
 	
 	// cannot attack needlejet in flight without air superiority
 	
-	if (this->needlejetInFlight && !isUnitHasAbility(unitId, ABL_AIR_SUPERIORITY))
+	if (this->needlejetInFlight && !isUnitCanAttackNeedlejetInFlight(unitId))
 		return false;
 	
 	// check movement
@@ -2888,9 +3041,34 @@ double AttackTarget::getDestroyGain() const
 
 }
 
+/*
+A base can be captured only if its owner is hostile and everybody in it is hostile or a pact partner of ours.
+Pact units do not hold a base; anybody else who cannot be attacked does.
+*/
+static bool isBaseCapturable(int baseId)
+{
+	BASE *base = getBase(baseId);
+	
+	if (!isHostile(aiFactionId, base->faction_id))
+		return false;
+	
+	int vehicleAtBase = veh_at(base->x, base->y);
+	if (vehicleAtBase == -1)
+		return true;
+	
+	for (int vehicleId = veh_top(vehicleAtBase); vehicleId >= 0; vehicleId = Vehs[vehicleId].next_veh_id_stack)
+	{
+		if (!isHostile(aiFactionId, Vehs[vehicleId].faction_id) && !has_pact(aiFactionId, Vehs[vehicleId].faction_id))
+			return false;
+	}
+	
+	return true;
+	
+}
+
 double AttackTarget::getCaptureGain() const
 {
-	return this->isBase() ? aiData.getBaseInfo(this->baseId).captureGain : 0.0;
+	return this->isBase() && isBaseCapturable(this->baseId) ? aiData.getBaseInfo(this->baseId).captureGain : 0.0;
 }
 
 double AttackTarget::getCombatValue() const
@@ -2901,6 +3079,31 @@ double AttackTarget::getCombatValue() const
 double AttackTarget::getGain() const
 {
 	return this->getDestroyGain() + this->getCaptureGain();
+}
+
+/*
+The defenders the attackers are to destroy, with the margin for the randomness of the combat: N + margin * sqrt(N).
+An empty base needs a single capturer; a guarded one needs none: it is captured only by a vehicle that can do it this turn.
+*/
+double AttackTarget::getRequiredDamage() const
+{
+	EnemyStackInfo *stack = this->getStack();
+
+	if (stack == nullptr)
+		return this->guarded ? 0.0 : 1.0;
+
+	double defenders = static_cast<double>(stack->vehiclePad0s.size());
+
+	return defenders + conf.ai_combat_kill_margin * sqrt(defenders);
+
+}
+
+double AttackTarget::getBombardmentDamage() const
+{
+	EnemyStackInfo *stack = this->getStack();
+
+	return stack == nullptr ? 0.0 : 0.5 * static_cast<double>(stack->vehiclePad0s.size());
+
 }
 
 bool AttackTarget::isUnitCanMeleeAttack(int unitId, MAP *position) const
@@ -2921,7 +3124,7 @@ bool AttackTarget::isUnitCanArtilleryAttack(int unitId, MAP *position) const
 
 bool AttackTarget::isUnitCanCapture(int unitId) const
 {
-	return this->isBase() && isUnitCanCaptureBase(unitId, const_cast<MAP *>(this->tile));
+	return this->isBase() && isBaseCapturable(this->baseId) && isUnitCanCaptureBase(unitId, const_cast<MAP *>(this->tile));
 }
 
 // TerraformingRequest
@@ -2934,11 +3137,6 @@ TerraformingRequest::TerraformingRequest(MAP *_tile, TERRAFORMING_OPTION const *
 }
 
 // utility methods
-
-void Data::addSeaTransportRequest(int seaCluster)
-{
-	seaTransportRequestCounts[seaCluster]++;
-}
 
 // UnloadRequest
 
@@ -2991,12 +3189,36 @@ void TransportControl::clear()
 {
 	unloadRequests.clear();
 	transitRequests.clear();
+	upcomingRequests.clear();
 }
 
 void TransportControl::addUnloadRequest(int seaTransportVehicleId, int vehicleId, MAP *destination, MAP *unboardLocation)
 {
 	VEH *seaTransportVehicle = getVehicle(seaTransportVehicleId);
 	this->unloadRequests[seaTransportVehicle->pad_0].emplace_back(vehicleId, destination, unboardLocation);
+}
+
+/*
+Removes the requests of the vehicle: it is not going where it asked to be carried.
+*/
+void TransportControl::removeVehicleRequests(int vehicleId)
+{
+	int vehiclePad0 = getVehicle(vehicleId)->pad_0;
+
+	auto isVehicleTransitRequest = [&](TransitRequest const &transitRequest) { return transitRequest.vehiclePad0 == vehiclePad0; };
+
+	this->transitRequests.erase(std::remove_if(this->transitRequests.begin(), this->transitRequests.end(), isVehicleTransitRequest), this->transitRequests.end());
+	this->upcomingRequests.erase(std::remove_if(this->upcomingRequests.begin(), this->upcomingRequests.end(), isVehicleTransitRequest), this->upcomingRequests.end());
+
+	for (auto &[seaTransportVehiclePad0, seaTransportUnloadRequests] : this->unloadRequests)
+	{
+		seaTransportUnloadRequests.erase
+		(
+			std::remove_if(seaTransportUnloadRequests.begin(), seaTransportUnloadRequests.end(), [&](UnloadRequest const &unloadRequest) { return unloadRequest.vehiclePad0 == vehiclePad0; })
+			, seaTransportUnloadRequests.end()
+		);
+	}
+
 }
 
 std::vector<UnloadRequest> TransportControl::getSeaTransportUnloadRequests(int seaTransportVehicleId)
@@ -3151,7 +3373,7 @@ MAP *getClosestPod(int vehicleId)
 		
 		// get travel time
 		
-		double travelTime = getVehicleTravelTime(vehicleId, tile, false);
+		double travelTime = getVehicleTravelTime(vehicleId, tile);
 		if (travelTime == INF)
 			continue;
 		
@@ -3352,11 +3574,31 @@ double getCombatTravelTimeCoefficient(double travelTime)
 }
 
 /*
-The discount of a base threat by the time it takes the enemy or a defender to get to the base, counted from the next move as above.
+The discount of a base threat by the time it takes the enemy to get to the base, counted from the next move as above.
 */
 double getBaseThreatTravelTimeCoefficient(double travelTime)
 {
 	return getExponentialCoefficient(conf.ai_base_threat_travel_time_scale, std::max(0.0, travelTime - 1.0));
+}
+
+/*
+The share of an enemy vehicle at the given approach time counted in the threat to a location.
+A vehicle that reaches the location within a turn counts fully: it can attack on its next move.
+Beyond a turn the share falls as a power of the approach time: a far vehicle rarely joins the attack on this location,
+and one arriving after the first wave meets a healed defender.
+*/
+double getBaseThreatApproachCoefficient(double approachTime)
+{
+	return approachTime <= 1.0 ? 1.0 : pow(approachTime, -conf.ai_base_threat_approach_power);
+}
+
+/*
+The discount of a defender value by the time it takes the defender to get to the location it protects, counted from the next move as above.
+Steeper than the combat discount: a defender is wanted near the place it protects, the strike forces relocate over long distances.
+*/
+double getDefenseTravelTimeCoefficient(double travelTime)
+{
+	return getExponentialCoefficient(conf.ai_defense_travel_time_scale, std::max(0.0, travelTime - 1.0));
 }
 
 double getStatisticalBaseSize(double age)
@@ -3833,7 +4075,7 @@ std::vector<AttackAction> getMeleeAttackActions(int vehicleId, bool regardObstac
 			
 			// can melee attack tile
 			
-			if (!isVehicleCanMeleeAttack(vehicleId, tile, targetTile, false))
+			if (!isVehicleCanMeleeAttack(vehicleId, tile, targetTile))
 				continue;
 			
 			// add action
@@ -3999,7 +4241,7 @@ robin_hood::unordered_flat_map<int, double> getMeleeAttackLocations(int vehicleI
 				
 				// can melee attack
 				
-				if (!isVehicleCanMeleeAttack(vehicleId, currentTile, adjacentTile, false))
+				if (!isVehicleCanMeleeAttack(vehicleId, currentTile, adjacentTile))
 					continue;
 				
 				// update attack
@@ -4864,7 +5106,7 @@ void assignVehiclesToTransports()
 /*
 Unit can attack enemy at the tile.
 */
-bool isUnitCanMeleeAttack(int factionId, int unitId, MAP const *position, MAP const *target, bool checkNeedlejetInFlight)
+bool isUnitCanMeleeAttack(int factionId, int unitId, MAP const *position, MAP const *target)
 {
 	UNIT *unit = getUnit(unitId);
 	int triad = unit->triad();
@@ -4924,7 +5166,7 @@ bool isUnitCanMeleeAttack(int factionId, int unitId, MAP const *position, MAP co
 		
 		// cannot attack needlejet in flight without air superiority
 		
-		if (checkNeedlejetInFlight && targetTileInfo.unfriendlyNeedlejetInFlights.at(factionId) && !isUnitCanAttackNeedlejetInFlight(unitId))
+		if (targetTileInfo.needlejetInFlight && !isUnitCanAttackNeedlejetInFlight(unitId))
 			return false;
 		
 		// check movement
@@ -4986,10 +5228,10 @@ bool isUnitCanMeleeAttack(int factionId, int unitId, MAP const *position, MAP co
 /*
 Vehilce can attack enemy at the tile.
 */
-bool isVehicleCanMeleeAttack(int vehicleId, MAP const *position, MAP const *target, bool checkNeedlejetInFlight)
+bool isVehicleCanMeleeAttack(int vehicleId, MAP const *position, MAP const *target)
 {
 	VEH &vehicle = Vehs[vehicleId];
-	return isUnitCanMeleeAttack(vehicle.faction_id, vehicle.unit_id, position, target, checkNeedlejetInFlight);
+	return isUnitCanMeleeAttack(vehicle.faction_id, vehicle.unit_id, position, target);
 }
 
 /*
@@ -5120,7 +5362,7 @@ MapDoubleValue getMeleeAttackPosition(int unitId, MAP const *origin, MAP const *
 		
 		// can melee attack
 		
-		if (!isUnitCanMeleeAttack(aiFactionId, unitId, positionTile, target, false))
+		if (!isUnitCanMeleeAttack(aiFactionId, unitId, positionTile, target))
 			continue;
 		
 		// travelTime
@@ -5171,12 +5413,12 @@ MapDoubleValue getVehicleMeleeAttackPosition(int vehicleId, MAP const *target)
 		
 		// can melee attack
 		
-		if (!isUnitCanMeleeAttack(aiFactionId, unitId, positionTile, target, false))
+		if (!isUnitCanMeleeAttack(aiFactionId, unitId, positionTile, target))
 			continue;
 		
 		// travelTime (infinite if not reachable)
 		
-		double travelTime = getVehicleTravelTime(vehicleId, positionTile, false);
+		double travelTime = getVehicleTravelTime(vehicleId, positionTile);
 		if (travelTime == INF)
 			continue;
 		
@@ -5220,7 +5462,7 @@ MapDoubleValue getVehicleArtilleryAttackPosition(int vehicleId, MAP const *targe
 
 		// travelTime (infinite if not reachable)
 
-		double travelTime = getVehicleTravelTime(vehicleId, positionTile, false);
+		double travelTime = getVehicleTravelTime(vehicleId, positionTile);
 		if (travelTime == INF)
 			continue;
 

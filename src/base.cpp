@@ -2,6 +2,7 @@
 #include "base.h"
 #include "wtp_base.h"
 #include "wtp_mod.h"
+#include "wtp_ai_game.h"
 
 static bool delay_base_riot = false;
 static bool base_yield_active = false;
@@ -1170,7 +1171,14 @@ int __cdecl mod_base_build(int base_id, int has_gov) {
     } else if (base.item() < 0 && !can_build(base_id, abs(base.item()))) {
         debug("BUILD CHANGE\n");
         choice = select_build(base_id);
+    // [WTP]
+    // WTP factions decide their own defense: an empty base does not replace the production with a defender
+    /*
     } else if ((base.item() < 0 || !Units[base.item()].is_garrison_unit())
+    */
+    } else if (!isWtpEnabledFaction(base.faction_id)
+    && (base.item() < 0 || !Units[base.item()].is_garrison_unit())
+    // [WTP]
     && (base.gov_config() & GOV_ALLOW_COMBAT)
     && (base.gov_config() & GOV_MAY_PROD_LAND_DEFENSE)
     && garrison_count(base.x, base.y) <= 0

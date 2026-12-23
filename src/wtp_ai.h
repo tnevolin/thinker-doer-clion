@@ -36,6 +36,7 @@ void populateEnemyBaseCaptureGains();
 void populateEnemyBaseProtectorWeights();
 
 void evaluateAttackTargets();
+void markGuardedAttackTargets();
 void evaluateDefendLocations();
 void journalDefendLocations();
 void journalAttackTargets();

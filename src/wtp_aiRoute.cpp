@@ -8,59 +8,43 @@
 #include <unordered_map>
 #include "wtp_robin_hood.h"
 
-// approach time cache
+// ways to find a travel time, used through getRuleTravelTime only
+static double getGravshipTravelTime(int vechicleSpeed, MAP const* org, MAP const* dst);
+static double getRangedAirTravelTime(int factionId, int chassisId, int unitSpeed, MAP const* org, MAP const* dst);
+static double getSeaLApproachTime(int factionId, MovementType movementType, int unitSpeed, MAP const* org, std::vector<MAP const *> const &dsts);
+static double getLandLApproachTime(int factionId, std::vector<int> const &clusters, std::array<std::vector<LandLandmark>, BASIC_LAND_MOVEMENT_TYPE_COUNT> &landLandmarks, MovementType movementType, int unitSpeed, MAP const* org, std::vector<MAP const *> const &dsts);
+static void populateScreenCells();
+
+// travel time cache: the final answer of getRouteTravelTime (landmark estimate and A* refinement together)
 // The time depends on the unit speed and, for air units, on the chassis formula.
 // [factionId][movementType][chassisId][speed][org][dst]
-robin_hood::unordered_flat_map<long long, double> cachedUnitApproachTimes;
-constexpr long long APPROACH_TIME_CACHE_CHASSIS_RANGE = 16;
-constexpr long long APPROACH_TIME_CACHE_SPEED_RANGE = 64;
-long long getUnitApproachTimeCacheKey(int factionId, MovementType movementType, int chassisId, int unitSpeed, MAP const* org, MAP const* dst)
+robin_hood::unordered_flat_map<long long, double> cachedUnitTravelTimes;
+constexpr long long TRAVEL_TIME_CACHE_CHASSIS_RANGE = 16;
+constexpr long long TRAVEL_TIME_CACHE_SPEED_RANGE = 64;
+long long getUnitTravelTimeCacheKey(int factionId, MovementType movementType, int chassisId, int unitSpeed, MAP const* org, MAP const* dst)
 {
 	long long tileCount = *MapAreaTiles;
 	long long orgIndex = org - *MapTiles;
 	long long dstIndex = dst - *MapTiles;
 	long long key = factionId;
 	key = key * static_cast<long long>(MOVEMENT_TYPE_COUNT) + movementType;
-	key = key * APPROACH_TIME_CACHE_CHASSIS_RANGE + chassisId;
-	key = key * APPROACH_TIME_CACHE_SPEED_RANGE + std::min(unitSpeed, static_cast<int>(APPROACH_TIME_CACHE_SPEED_RANGE) - 1);
-	key = key * tileCount + orgIndex;
-	key = key * tileCount + dstIndex;
-	return key;
-}
-double getCachedUnitApproachTime(int factionId, MovementType movementType, int chassisId, int unitSpeed, MAP const* org, MAP const* dst)
-{
-	robin_hood::unordered_flat_map<long long, double>::const_iterator cachedUnitApproachTimeIterator = cachedUnitApproachTimes.find(getUnitApproachTimeCacheKey(factionId, movementType, chassisId, unitSpeed, org, dst));
-	return cachedUnitApproachTimeIterator == cachedUnitApproachTimes.end() ? -1.0 : cachedUnitApproachTimeIterator->second;
-}
-void setCachedUnitApproachTime(int factionId, MovementType movementType, int chassisId, int unitSpeed, MAP const* org, MAP const* dst, double value)
-{
-	cachedUnitApproachTimes[getUnitApproachTimeCacheKey(factionId, movementType, chassisId, unitSpeed, org, dst)] = value;
-}
-
-// travel time cache: the final answer of getUnitTravelTime (reachability, landmark estimate and A* refinement together)
-// The unit determines chassis, movement type and nominal speed; the passed speed can differ (damaged vehicle).
-// [factionId][unitId][speed][attack][org][dst]
-robin_hood::unordered_flat_map<long long, double> cachedUnitTravelTimes;
-long long getUnitTravelTimeCacheKey(int factionId, int unitId, int unitSpeed, bool attack, MAP const* org, MAP const* dst)
-{
-	long long tileCount = *MapAreaTiles;
-	long long orgIndex = org - *MapTiles;
-	long long dstIndex = dst - *MapTiles;
-	long long key = factionId;
-	key = key * MaxProtoNum + unitId;
-	key = key * APPROACH_TIME_CACHE_SPEED_RANGE + std::min(unitSpeed, static_cast<int>(APPROACH_TIME_CACHE_SPEED_RANGE) - 1);
-	key = key * 2 + (attack ? 1 : 0);
+	key = key * TRAVEL_TIME_CACHE_CHASSIS_RANGE + chassisId;
+	key = key * TRAVEL_TIME_CACHE_SPEED_RANGE + std::min(unitSpeed, static_cast<int>(TRAVEL_TIME_CACHE_SPEED_RANGE) - 1);
 	key = key * tileCount + orgIndex;
 	key = key * tileCount + dstIndex;
 	return key;
 }
 
-// faction movement infos
-std::array<FactionMovementInfo, MaxPlayerNum> factionMovementInfos;
-//// approach movement infos
-//ApproachMovementInfo approachMovementInfo;
+// other factions movement infos, by faction id; the one of the player faction is not used
+std::array<OtherFactionMovementInfo, MaxPlayerNum> otherFactionMovementInfos;
 // player faction movement info
 PlayerFactionMovementInfo aiFactionMovementInfo;
+
+// the map data of the faction: the storage differs for the player faction and for the other ones
+static RouteMap &getRouteMap(int factionId)
+{
+	return factionId == aiFactionId ? aiFactionMovementInfo.routeMap : otherFactionMovementInfos.at(factionId).routeMap;
+}
 
 /**
 Processing tiles marker array.
@@ -86,16 +70,15 @@ void populateRouteData()
 {
 	Profiling::start("populateRouteData", "populateAIData");
 	
-	Profiling::start("cachedUnitApproachTimes.clear()", "populateRouteData");
-	cachedUnitApproachTimes.clear();
+	Profiling::start("cachedUnitTravelTimes.clear()", "populateRouteData");
 	cachedUnitTravelTimes.clear();
-	Profiling::stop("cachedUnitApproachTimes.clear()");
+	Profiling::stop("cachedUnitTravelTimes.clear()");
 	
 	// air clusters are computed on demand from the current airbases
 	
-	for (FactionMovementInfo &factionMovementInfo : factionMovementInfos)
+	for (int factionId = 0; factionId < MaxPlayerNum; factionId++)
 	{
-		factionMovementInfo.airClusters.clear();
+		getRouteMap(factionId).airClusters.clear();
 	}
 	
 	precomputeRouteData();
@@ -104,59 +87,366 @@ void populateRouteData()
 	
 }
 
+/*
+Fills the map data of the faction from its impediment field, which is populated before.
+*/
+static void populateRouteMap(int factionId)
+{
+	populateAirbases(factionId);
+	populateSeaTransportWaitTimes(factionId);
+	populateSeaClusters(factionId);
+	populateLandTransportedClusters(factionId);
+	populateSeaLandmarks(factionId);
+	populateLandLandmarks(factionId);
+}
+
 void precomputeRouteData()
 {
 	Profiling::start("precomputeRouteData", "populateRouteData");
 	
 	debug("precomputeRouteData - %s\n", MFactions[aiFactionId].noun_faction);
-	
-	// generic factions data
-	
+
+	populateScreenCells();
+
+	// other factions data
+
 	for (int factionId = 0; factionId < MaxPlayerNum; factionId++)
 	{
-		populateImpediments(factionId);
-		populateAirbases(factionId);
-		populateSeaTransportWaitTimes(factionId);
-		populateSeaCombatClusters(factionId);
-		populateLandCombatClusters(factionId);
-		populateSeaLandmarks(factionId);
-		populateLandLandmarks(factionId);
+		if (factionId == aiFactionId)
+			continue;
+		
+		populateOtherFactionImpediments(factionId);
+		populateRouteMap(factionId);
 		
 	}
 	
-	// approach data
-	
 	// player faction data
 	
-	populateSeaClusters(aiFactionId);
+	populatePlayerFactionImpediments();
+	populateRouteMap(aiFactionId);
+	
+	populateSeaClusterAreas();
 	populateLandClusters();
+	populateLandOnlyLandmarks();
 	populateTransfers(aiFactionId);
-	populateLandTransportedClusters();
 	
 	populateSharedSeas();
 	
 	Profiling::stop("precomputeRouteData");
 }
 
-/**
-Computes estimated values on how much faction vehicles will be slowed down passing through territory occupied by unfriendly bases/vehicles.
+// [tileIndex] = the player faction base whose screen cell holds the tile, -1: none
+static std::vector<int> screenCells;
+
+/*
+The base of the two at the same range from the tile that takes it: the parity of the tile and the two bases picks one,
+so the cells share a tie line by turns and the choice is the same on every run.
 */
-void populateImpediments(int factionId)
+static int getScreenCellTieBase(int tileIndex, int baseId1, int baseId2)
+{
+	return (tileIndex + baseId1 + baseId2) % 2 == 0 ? std::min(baseId1, baseId2) : std::max(baseId1, baseId2);
+}
+
+/*
+The screen cells of the player faction bases: each land tile within IMPEDIMENT_SCREEN_RANGE of a base goes to the nearest one.
+An enemy walks into a cell freely, it takes the base down or slips by it to get out on the other side:
+crossing a cell border costs half the fee of passing the base, so going through a cell costs the whole fee,
+and a way to the base itself pays the half on the way in only.
+*/
+static void populateScreenCells()
+{
+	Profiling::start("populateScreenCells", "precomputeRouteData");
+
+	screenCells.assign(*MapAreaTiles, -1);
+	std::vector<int> screenCellRanges(*MapAreaTiles, INT_MAX);
+
+	for (int baseId = 0; baseId < *BaseCount; baseId++)
+	{
+		if (Bases[baseId].faction_id != aiFactionId)
+			continue;
+
+		MAP *baseTile = getBaseMapTile(baseId);
+
+		for (MAP *tile : getRangeTiles(baseTile, IMPEDIMENT_SCREEN_RANGE, true))
+		{
+			if (is_ocean(tile))
+				continue;
+
+			int tileIndex = tile - *MapTiles;
+			int range = getRange(baseTile, tile);
+
+			if (range < screenCellRanges[tileIndex])
+			{
+				screenCells[tileIndex] = baseId;
+				screenCellRanges[tileIndex] = range;
+			}
+			else if (range == screenCellRanges[tileIndex])
+			{
+				screenCells[tileIndex] = getScreenCellTieBase(tileIndex, screenCells[tileIndex], baseId);
+			}
+
+		}
+
+	}
+
+	Profiling::stop("populateScreenCells");
+
+}
+
+/*
+The fee of passing a screen cell in movement points: the travel time decay of the threat
+turns it into the chance to get past the base, ai_base_threat_screen_pass_chance.
+The movement points are those of a one tile per turn unit: a faster unit pays fewer turns and slips by more easily.
+*/
+static double getScreenCellPassCost()
+{
+	return -conf.ai_base_threat_travel_time_scale * log(conf.ai_base_threat_screen_pass_chance) * static_cast<double>(Rules->move_rate_roads);
+}
+
+// scratch of getImpedimentCutShare, by tile; a value is current when its stamp equals impedimentCutStamp
+static int impedimentCutStamp;
+static std::vector<int> impedimentCutAreaStamps;
+static std::vector<int> impedimentCutBlockerZocStamps;
+static std::array<std::vector<int>, 2> impedimentCutVisitStamps;
+static std::array<std::vector<int>, 2> impedimentCutLabels;
+static std::vector<int> impedimentCutQueue;
+
+/*
+The share of the ways past the tile that one more unit standing on it closes.
+A way goes between two opposite tiles two steps from the tile, within IMPEDIMENT_CUT_RANGE of it,
+over the tiles of the same realm free of standing obstacles, never from one zone of control tile to another.
+On land the unit brings its zone of control.
+*/
+static double getImpedimentCutShare(ImpedimentField const &field, std::vector<char> const &standingBlocks, TileInfo &centerTileInfo)
+{
+	// a half of the tiles two steps away; the other half are the opposite ones
+	static constexpr int RING_OFFSETS[8][2] = {{4,0},{3,1},{2,2},{1,3},{0,4},{-1,3},{-2,2},{-3,1}};
+	
+	bool const land = centerTileInfo.land;
+	int const centerTileIndex = centerTileInfo.index;
+	
+	auto isOpen = [&](TileInfo const &tileInfo) { return tileInfo.land == land && !standingBlocks[tileInfo.index]; };
+	
+	// the tiles two steps away, -1 if not open; [i] and [i + 8] are opposite
+	
+	std::array<int, 16> ringTileIndexes;
+	bool clearRing = true;
+	for (int i = 0; i < 16; i++)
+	{
+		int sign = i < 8 ? +1 : -1;
+		int x = wrap(centerTileInfo.x + sign * RING_OFFSETS[i % 8][0]);
+		int y = centerTileInfo.y + sign * RING_OFFSETS[i % 8][1];
+		
+		ringTileIndexes[i] = -1;
+		if (isOnMap(x, y))
+		{
+			int tileIndex = getMapTileIndex(x, y);
+			if (isOpen(aiData.tileInfos[tileIndex]))
+			{
+				ringTileIndexes[i] = tileIndex;
+			}
+		}
+		
+		if (ringTileIndexes[i] == -1 || field.standingZocs[ringTileIndexes[i]])
+		{
+			clearRing = false;
+		}
+		
+	}
+	
+	// nothing is closed when a way goes around: on land along the clear ring two steps away, at sea along the adjacent tiles
+	
+	if (land)
+	{
+		if (clearRing)
+			return 0.0;
+	}
+	else
+	{
+		bool clearAdjacent = centerTileInfo.adjacentTileInfos.size() == ANGLE_COUNT;
+		for (TileInfo *adjacentTileInfo : centerTileInfo.adjacentTileInfos)
+		{
+			if (!isOpen(*adjacentTileInfo))
+			{
+				clearAdjacent = false;
+				break;
+			}
+		}
+		
+		if (clearAdjacent)
+			return 0.0;
+		
+	}
+	
+	// the area and the zone of control of the unit
+	
+	int const stamp = ++impedimentCutStamp;
+	
+	for (MAP *tile : getRangeTiles(centerTileInfo.tile, IMPEDIMENT_CUT_RANGE, true))
+	{
+		int tileIndex = tile - *MapTiles;
+		if (isOpen(aiData.tileInfos[tileIndex]))
+		{
+			impedimentCutAreaStamps[tileIndex] = stamp;
+		}
+	}
+	
+	if (land)
+	{
+		for (TileInfo *adjacentTileInfo : centerTileInfo.adjacentTileInfos)
+		{
+			if (adjacentTileInfo->land && !adjacentTileInfo->base)
+			{
+				impedimentCutBlockerZocStamps[adjacentTileInfo->index] = stamp;
+			}
+		}
+	}
+	
+	// connected parts of the area as the ring tiles see them: [0] without the unit, [1] with it
+	
+	for (int blocked = 0; blocked < 2; blocked++)
+	{
+		std::vector<int> &visitStamps = impedimentCutVisitStamps[blocked];
+		std::vector<int> &labels = impedimentCutLabels[blocked];
+		
+		auto isZoc = [&](int tileIndex) { return field.standingZocs[tileIndex] || (blocked == 1 && impedimentCutBlockerZocStamps[tileIndex] == stamp); };
+		
+		for (int i = 0; i < 16; i++)
+		{
+			int ringTileIndex = ringTileIndexes[i];
+			
+			if (ringTileIndex == -1 || visitStamps[ringTileIndex] == stamp)
+				continue;
+			
+			visitStamps[ringTileIndex] = stamp;
+			labels[ringTileIndex] = i;
+			impedimentCutQueue.clear();
+			impedimentCutQueue.push_back(ringTileIndex);
+			
+			for (size_t queueIndex = 0; queueIndex < impedimentCutQueue.size(); queueIndex++)
+			{
+				int currentTileIndex = impedimentCutQueue[queueIndex];
+				bool currentZoc = isZoc(currentTileIndex);
+				
+				for (TileInfo *adjacentTileInfo : aiData.tileInfos[currentTileIndex].adjacentTileInfos)
+				{
+					int adjacentTileIndex = adjacentTileInfo->index;
+					
+					if (impedimentCutAreaStamps[adjacentTileIndex] != stamp || visitStamps[adjacentTileIndex] == stamp)
+						continue;
+					
+					if (blocked == 1 && adjacentTileIndex == centerTileIndex)
+						continue;
+					
+					if (currentZoc && isZoc(adjacentTileIndex))
+						continue;
+					
+					visitStamps[adjacentTileIndex] = stamp;
+					labels[adjacentTileIndex] = i;
+					impedimentCutQueue.push_back(adjacentTileIndex);
+					
+				}
+				
+			}
+			
+		}
+		
+	}
+	
+	// the ways the unit closes, of those open without it
+	
+	int openCount = 0;
+	int closedCount = 0;
+	for (int i = 0; i < 8; i++)
+	{
+		int tileIndex1 = ringTileIndexes[i];
+		int tileIndex2 = ringTileIndexes[i + 8];
+		
+		if (tileIndex1 == -1 || tileIndex2 == -1)
+			continue;
+		
+		if (impedimentCutLabels[0][tileIndex1] != impedimentCutLabels[0][tileIndex2])
+			continue;
+		
+		openCount++;
+		
+		if (impedimentCutLabels[1][tileIndex1] != impedimentCutLabels[1][tileIndex2])
+		{
+			closedCount++;
+		}
+		
+	}
+	
+	return openCount == 0 ? 0.0 : static_cast<double>(closedCount) / static_cast<double>(openCount);
+	
+}
+
+/**
+Computes how much the unfriendly bases and units slow the faction vehicles down, as a field of movement points.
+
+Standing obstacles are taken as they are: a base, a unit in a base or bunker, a crawler, a fungal tower.
+The tile of one costs IMPEDIMENT_STANDING_TURNS to pass, a step from one tile of its zone of control to another
+costs IMPEDIMENT_STANDING_ZOC_TURNS. A base alone has no zone of control.
+
+A land tile owned by a faction at war with this one costs more: the enemy units there hold up a walk.
+The moving units themselves are not priced: a price by their positions changes the time of a trip from turn to turn
+and reads several times too long against real walks.
+
+playerView: the field of the player faction, which plans its ways for several turns:
+a tile where the terrain alone lets one unit close the way costs a share of IMPEDIMENT_CUT_TURNS outside friendly territory:
+a strait or a neck of land is priced also when no unit is near it. The share is IMPEDIMENT_CUT_RISK,
+and IMPEDIMENT_HOSTILE_CUT_RISK in the territory of a faction at war with the player faction.
+The field of another faction tells how soon its units get to the player faction's places this turn:
+the bases and units of the player faction are what it comes for, they do not block its way.
+The player faction bases screen what lies behind them instead: going through a screen cell costs the fee of passing its base
+(see populateScreenCells), and getRouteTravelTime takes back the half paid on the way into the cell of the destination.
+*/
+static void populateImpedimentField(int factionId, bool playerView)
 {
 	Profiling::start("populateImpediments", "precomputeRouteData");
 	
 	debug("populateImpediments aiFactionId=%d factionId=%d\n", aiFactionId, factionId);
 	
-	std::vector<double> &impediments = factionMovementInfos.at(factionId).impediments;
-	impediments.resize(*MapAreaTiles); std::fill(impediments.begin(), impediments.end(), 0.0);
+	size_t const tileCount = *MapAreaTiles;
+	double const moveCost = static_cast<double>(Rules->move_rate_roads);
 	
-	// vehicle impediments
+	ImpedimentField &field = getRouteMap(factionId).impediments;
+	field.costs.assign(tileCount, 0.0);
+	field.standingZocs.assign(tileCount, 0);
+	field.standingZocCost = IMPEDIMENT_STANDING_ZOC_TURNS * moveCost;
+
+	if (playerView)
+	{
+		field.screenCells.clear();
+		field.screenCellBorderCost = 0.0;
+	}
+	else
+	{
+		field.screenCells = screenCells;
+		field.screenCellBorderCost = 0.5 * getScreenCellPassCost();
+	}
+
+	// [tileIndex] = a standing obstacle holds the tile
+	std::vector<char> standingBlocks(tileCount, 0);
+	
+	// standing obstacles
+	
+	for (int baseId = 0; baseId < *BaseCount; baseId++)
+	{
+		if (isFriendly(factionId, Bases[baseId].faction_id))
+			continue;
+		
+		if (!playerView && Bases[baseId].faction_id == aiFactionId)
+			continue;
+		
+		standingBlocks[getBaseMapTile(baseId) - *MapTiles] = 1;
+		
+	}
 	
 	for (int vehicleId = 0; vehicleId < *VehCount; vehicleId++)
 	{
 		VEH &vehicle = Vehs[vehicleId];
 		int triad = vehicle.triad();
-		int speed = getVehicleSpeed(vehicleId);
 		TileInfo &vehicleTileInfo = aiData.getVehicleTileInfo(vehicleId);
 		
 		// friendly vehicle does not impede
@@ -164,54 +454,133 @@ void populateImpediments(int factionId)
 		if (isFriendly(factionId, vehicle.faction_id))
 			continue;
 		
-		// unfriendly vehicle at sea does not impede
-		
-		if (isUnfriendly(factionId, vehicle.faction_id) && vehicleTileInfo.ocean)
+		if (!playerView && vehicle.faction_id == aiFactionId)
 			continue;
-
-		// range
-
-		int range;
-		if (isInfantryDefensiveUnit(vehicle.unit_id) && vehicle.order == ORDER_HOLD && (vehicleTileInfo.base || vehicleTileInfo.bunker))
+		
+		// a land vehicle over the ocean is cargo
+		
+		if (triad == TRIAD_LAND && vehicleTileInfo.ocean)
+			continue;
+		
+		if (!vehicleTileInfo.base && !vehicleTileInfo.bunker && !isSupplyVehicle(vehicleId) && vehicle.unit_id != BSC_FUNGAL_TOWER)
+			continue;
+		
+		standingBlocks[vehicleTileInfo.index] = 1;
+		
+		// zone of control: a visible vehicle on land over the adjacent land tiles without a base
+		
+		if (!vehicleTileInfo.land || (vehicle.flags & VFLAG_INVISIBLE))
+			continue;
+		
+		for (TileInfo *adjacentTileInfo : vehicleTileInfo.adjacentTileInfos)
 		{
-			// site protectors do not move
-			range = 1;
-		}
-		else
-		{
-			// mobile vehicle moves
-			range = IMPEDIMENT_MOBILE_TURN_RANGE * speed;
-		}
-
-		double vehicleImpediment = isHostile(factionId, vehicle.faction_id) ? IMPEDIMENT_HOSTILE : isUnfriendly(factionId, vehicle.faction_id) ? IMPEDIMENT_NEUTRAL : 0.0;
-		double impedimentDensity = vehicleImpediment / static_cast<double>(2 * range + 1);
-		for (MAP *rangeTile : getRangeTiles(vehicleTileInfo.tile, range, true))
-		{
-			// same realm for surface vehicle
-			
-			if ((triad == TRIAD_SEA && !is_ocean(rangeTile)) || (triad == TRIAD_LAND && is_ocean(rangeTile)))
-				continue;
-			
-			impediments.at(rangeTile - *MapTiles) += impedimentDensity;
-			
+			if (adjacentTileInfo->land && !adjacentTileInfo->base)
+			{
+				field.standingZocs[adjacentTileInfo->index] = 1;
+			}
 		}
 		
 	}
-
-//	 if constexpr (DEBUG)
-//	{
-//		for (MAP *tile = *MapTiles; tile < *MapTiles + *MapAreaTiles; tile++)
-//		{
-//			int tileIndex = tile - *MapTiles;
-//
-//			debug("\t%s %5.2f\n", getLocationString(tile), impediments.at(tileIndex));
-//			
-//		}
-//
-//	}
+	
+	// standing obstacles hold their tiles
+	
+	for (size_t tileIndex = 0; tileIndex < tileCount; tileIndex++)
+	{
+		if (standingBlocks[tileIndex])
+		{
+			field.costs[tileIndex] += IMPEDIMENT_STANDING_TURNS * moveCost;
+		}
+	}
+	
+	// enemy land holds up a walk
+	
+	double const hostileLandCost = (playerView ? IMPEDIMENT_HOSTILE_LAND : IMPEDIMENT_APPROACH_HOSTILE_LAND) * moveCost;
+	
+	for (TileInfo &tileInfo : aiData.tileInfos)
+	{
+		int owner = tileInfo.tile->owner;
+		
+		if (tileInfo.land && owner >= 0 && owner < MaxPlayerNum && owner != factionId && isHostile(factionId, owner))
+		{
+			field.costs[tileInfo.index] += hostileLandCost;
+		}
+		
+	}
+	
+	if (!playerView)
+	{
+		Profiling::stop("populateImpediments");
+		return;
+	}
+	
+	// a passage narrow by the terrain alone is never safe from a stray unit outside friendly territory
+	
+	impedimentCutStamp = 0;
+	impedimentCutAreaStamps.assign(tileCount, 0);
+	impedimentCutBlockerZocStamps.assign(tileCount, 0);
+	for (int blocked = 0; blocked < 2; blocked++)
+	{
+		impedimentCutVisitStamps[blocked].assign(tileCount, 0);
+		impedimentCutLabels[blocked].assign(tileCount, -1);
+	}
+	
+	ImpedimentField terrainField;
+	terrainField.standingZocs.assign(tileCount, 0);
+	std::vector<char> terrainBlocks(tileCount, 0);
+	int cutRiskTileCount = 0;
+	int hostileCutRiskTileCount = 0;
+	
+	for (TileInfo &tileInfo : aiData.tileInfos)
+	{
+		if (standingBlocks[tileInfo.index])
+			continue;
+		
+		int owner = tileInfo.tile->owner;
+		
+		if (owner >= 0 && owner < MaxPlayerNum && isFriendly(factionId, owner))
+			continue;
+		
+		bool hostileTerritory = owner >= 0 && owner < MaxPlayerNum && isHostile(factionId, owner);
+		double cutRisk = hostileTerritory ? IMPEDIMENT_HOSTILE_CUT_RISK : IMPEDIMENT_CUT_RISK;
+		double riskCost = cutRisk * getImpedimentCutShare(terrainField, terrainBlocks, tileInfo) * IMPEDIMENT_CUT_TURNS * moveCost;
+		
+		if (riskCost <= 0.0)
+			continue;
+		
+		field.costs[tileInfo.index] += riskCost;
+		cutRiskTileCount++;
+		hostileCutRiskTileCount += hostileTerritory ? 1 : 0;
+		
+	}
+	
+	debug
+	(
+		"\tstandingTiles=%d standingZocTiles=%d cutRiskTiles=%d hostileCutRiskTiles=%d floods=%d\n",
+		static_cast<int>(std::count(standingBlocks.begin(), standingBlocks.end(), 1)),
+		static_cast<int>(std::count(field.standingZocs.begin(), field.standingZocs.end(), 1)),
+		cutRiskTileCount, hostileCutRiskTileCount, impedimentCutStamp
+	);
 	
 	Profiling::stop("populateImpediments");
 	
+}
+
+/*
+The field our vehicles and our production are planned by: plans last several turns,
+so a passage one stray unit can close is priced for that risk also while it is open.
+*/
+void populatePlayerFactionImpediments()
+{
+	populateImpedimentField(aiFactionId, true);
+}
+
+/*
+The field the other faction's units come to our places by: a view of this turn only, with no risk of a later one,
+and with nothing of ours in their way.
+*/
+void populateOtherFactionImpediments(int factionId)
+{
+	populateImpedimentField(factionId, false);
 }
 
 /**
@@ -225,7 +594,7 @@ MAP *getNearestAirbase(int factionId, MAP const *tile)
 	MAP *nearestAirbase = nullptr;
 	int nearestRange = INT_MAX;
 
-	for (MAP *airbase : factionMovementInfos.at(factionId).airbases)
+	for (MAP *airbase : getRouteMap(factionId).airbases)
 	{
 		int range = getRange(tile, airbase);
 
@@ -247,7 +616,7 @@ void populateAirbases(int factionId)
 	
 	debug("populateAirbases aiFactionId=%d factionId=%d\n", aiFactionId, factionId);
 	
-	std::vector<MAP *> &airbases = factionMovementInfos.at(factionId).airbases;
+	std::vector<MAP *> &airbases = getRouteMap(factionId).airbases;
 	airbases.clear();
 	
 	for (MAP *tile = *MapTiles; tile < *MapTiles + *MapAreaTiles; tile++)
@@ -289,8 +658,8 @@ void populateUnitAirClusters(int const factionId, int const chassisId, int const
 
 	debug("populateUnitAirClusters aiFactionId=%d factionId=%d chassisId=%d speed=%d\n", aiFactionId, factionId, chassisId, unitSpeed);
 
-	std::vector<MAP *> const &airbases = factionMovementInfos.at(factionId).airbases;
-	robin_hood::unordered_flat_map<int, robin_hood::unordered_flat_map<int, std::vector<int>>> &factionAirClusters = factionMovementInfos.at(factionId).airClusters;
+	std::vector<MAP *> const &airbases = getRouteMap(factionId).airbases;
+	robin_hood::unordered_flat_map<int, robin_hood::unordered_flat_map<int, std::vector<int>>> &factionAirClusters = getRouteMap(factionId).airClusters;
 
 	int range = (chassisId == CHS_COPTER ? 4 : Chassis[chassisId].range);
 
@@ -421,20 +790,22 @@ void populateUnitAirClusters(int const factionId, int const chassisId, int const
 
 }
 
+/*
+The time until a transport can be at the tile: spread from the transports and from the bases that can build one.
+Unfriendly units slow a transport down (impediments), they do not stop it.
+*/
 void populateSeaTransportWaitTimes(int factionId)
 {
 	Profiling::start("populateSeaTransportWaitTimes", "precomputeRouteData");
 	
 	debug("populateSeaTransportWaitTimes aiFactionId=%d factionId=%d\n", aiFactionId, factionId);
 	
-	double WAIT_TIME_MULTIPLIER = 2.0;
-	
 	FactionInfo &factionInfo = aiData.factionInfos.at(factionId);
 	
-	std::vector<double> &seaTransportWaitTimes = factionMovementInfos.at(factionId).seaTransportWaitTimes;
+	std::vector<double> &seaTransportWaitTimes = getRouteMap(factionId).seaTransportWaitTimes;
 	seaTransportWaitTimes.resize(*MapAreaTiles); std::fill(seaTransportWaitTimes.begin(), seaTransportWaitTimes.end(), INF);
 	
-	std::vector<double> &impediments = factionMovementInfos.at(factionId).impediments;
+	ImpedimentField &impediments = getRouteMap(factionId).impediments;
 	
 	robin_hood::unordered_flat_set<MAP *> openNodes;
 	robin_hood::unordered_flat_set<MAP *> newOpenNodes;
@@ -571,7 +942,7 @@ void populateSeaTransportWaitTimes(int factionId)
 					if (hexCost == -1)
 						continue;
 					
-					double stepCost = static_cast<double>(hexCost) + impediments.at(adjacentTileIndex);
+					double stepCost = static_cast<double>(hexCost) + impediments.getStepCost(currentTileIndex, adjacentTileIndex);
 					
 					double moveTime = stepCost / static_cast<double>(initialTile.moveRate);
 					double waitTime = WAIT_TIME_MULTIPLIER * capacityCoefficient * moveTime;
@@ -616,14 +987,14 @@ void populateSeaTransportWaitTimes(int factionId)
 	
 }
 
-void populateSeaCombatClusters(int factionId)
+void populateSeaClusters(int factionId)
 {
-	Profiling::start("populateSeaCombatClusters", "precomputeRouteData");
+	Profiling::start("populateSeaClusters", "precomputeRouteData");
 	
-	debug("populateSeaCombatClusters aiFactionId=%d factionId=%d\n", aiFactionId, factionId);
+	debug("populateSeaClusters aiFactionId=%d factionId=%d\n", aiFactionId, factionId);
 	
-	std::vector<int> &seaCombatClusters = factionMovementInfos.at(factionId).seaCombatClusters;
-	seaCombatClusters.resize(*MapAreaTiles); std::fill(seaCombatClusters.begin(), seaCombatClusters.end(), -1);
+	std::vector<int> &seaClusters = getRouteMap(factionId).seaClusters;
+	seaClusters.resize(*MapAreaTiles); std::fill(seaClusters.begin(), seaClusters.end(), -1);
 	
 	robin_hood::unordered_flat_set<int> openNodes;
 	robin_hood::unordered_flat_set<int> newOpenNodes;
@@ -641,7 +1012,7 @@ void populateSeaCombatClusters(int factionId)
 		
 		// set available
 		
-		seaCombatClusters.at(tileIndex) = -2;
+		seaClusters.at(tileIndex) = -2;
 		
 	}
 	
@@ -670,7 +1041,7 @@ void populateSeaCombatClusters(int factionId)
 		
 		// set available
 		
-		seaCombatClusters.at(baseTileIndex) = -2;
+		seaClusters.at(baseTileIndex) = -2;
 		
 	}
 	
@@ -682,7 +1053,7 @@ void populateSeaCombatClusters(int factionId)
 	{
 		// available
 		
-		if (seaCombatClusters.at(tileIndex) != -2)
+		if (seaClusters.at(tileIndex) != -2)
 			continue;
 		
 		// reset collections
@@ -692,7 +1063,7 @@ void populateSeaCombatClusters(int factionId)
 		
 		// set initial tile
 		
-		seaCombatClusters.at(tileIndex) = clusterIndex;
+		seaClusters.at(tileIndex) = clusterIndex;
 		openNodes.insert(tileIndex);
 		
 		// expand cluster
@@ -709,12 +1080,12 @@ void populateSeaCombatClusters(int factionId)
 					
 					// available
 					
-					if (seaCombatClusters.at(adjacentTileIndex) != -2)
+					if (seaClusters.at(adjacentTileIndex) != -2)
 						continue;
 					
 					// insert adjacent tile
 					
-					seaCombatClusters.at(adjacentTileIndex) = clusterIndex;
+					seaClusters.at(adjacentTileIndex) = clusterIndex;
 					newOpenNodes.insert(adjacentTileIndex);
 					
 				}
@@ -736,26 +1107,26 @@ void populateSeaCombatClusters(int factionId)
 //	{
 //		for (int tileIndex = 0; tileIndex < *MapAreaTiles; tileIndex++)
 //		{
-//			debug("\t%s %2d\n", getLocationString(*MapTiles + tileIndex), seaCombatClusters.at(tileIndex));
+//			debug("\t%s %2d\n", getLocationString(*MapTiles + tileIndex), seaClusters.at(tileIndex));
 //			
 //		}
 //		
 //	}
 	
-	Profiling::stop("populateSeaCombatClusters");
+	Profiling::stop("populateSeaClusters");
 	
 }
 
-void populateLandCombatClusters(int factionId)
+void populateLandTransportedClusters(int factionId)
 {
-	Profiling::start("populateLandCombatClusters", "precomputeRouteData");
+	Profiling::start("populateLandTransportedClusters", "precomputeRouteData");
 	
-	debug("populateLandCombatClusters aiFactionId=%d factionId=%d\n", aiFactionId, factionId);
+	debug("populateLandTransportedClusters aiFactionId=%d factionId=%d\n", aiFactionId, factionId);
 	
-	std::vector<double> &seaTransportWaitTimes = factionMovementInfos.at(factionId).seaTransportWaitTimes;
-	std::vector<int> &landCombatClusters = factionMovementInfos.at(factionId).landCombatClusters;
+	std::vector<double> &seaTransportWaitTimes = getRouteMap(factionId).seaTransportWaitTimes;
+	std::vector<int> &landTransportedClusters = getRouteMap(factionId).landTransportedClusters;
 	
-	landCombatClusters.resize(*MapAreaTiles); std::fill(landCombatClusters.begin(), landCombatClusters.end(), -1);
+	landTransportedClusters.resize(*MapAreaTiles); std::fill(landTransportedClusters.begin(), landTransportedClusters.end(), -1);
 	
 	// availableTileIndexes
 	
@@ -768,7 +1139,7 @@ void populateLandCombatClusters(int factionId)
 		
 		// set available
 		
-		landCombatClusters.at(tileInfo.index) = -2;
+		landTransportedClusters.at(tileInfo.index) = -2;
 		
 	}
 	
@@ -783,7 +1154,7 @@ void populateLandCombatClusters(int factionId)
 	{
 		// available
 		
-		if (landCombatClusters.at(tileIndex) != -2)
+		if (landTransportedClusters.at(tileIndex) != -2)
 			continue;
 		
 		// set collections
@@ -793,7 +1164,7 @@ void populateLandCombatClusters(int factionId)
 		
 		// insert initial tile
 		
-		landCombatClusters.at(tileIndex) = clusterIndex;
+		landTransportedClusters.at(tileIndex) = clusterIndex;
 		
 		borderTiles.push_back(tileIndex);
 		
@@ -811,12 +1182,12 @@ void populateLandCombatClusters(int factionId)
 					
 					// available
 					
-					if (landCombatClusters.at(adjacentTileIndex) != -2)
+					if (landTransportedClusters.at(adjacentTileIndex) != -2)
 						continue;
 					
 					// insert adjacent tile
 					
-					landCombatClusters.at(adjacentTileIndex) = clusterIndex;
+					landTransportedClusters.at(adjacentTileIndex) = clusterIndex;
 					
 					newBorderTiles.push_back(adjacentTileIndex);
 					
@@ -841,13 +1212,13 @@ void populateLandCombatClusters(int factionId)
 //	{
 //		for (int tileIndex = 0; tileIndex < *MapAreaTiles; tileIndex++)
 //		{
-//			debug("\t%s %2d\n", getLocationString(*MapTiles + tileIndex), landCombatClusters.at(tileIndex));
+//			debug("\t%s %2d\n", getLocationString(*MapTiles + tileIndex), landTransportedClusters.at(tileIndex));
 //			
 //		}
 //		
 //	}
 	
-	Profiling::stop("populateLandCombatClusters");
+	Profiling::stop("populateLandTransportedClusters");
 	
 }
 
@@ -860,9 +1231,9 @@ void populateSeaLandmarks(int factionId)
 	int minLandmarkDistance = MIN_LANDMARK_DISTANCE * *MapAreaX / 80;
 	debug("\tminLandmarkDistance=%d\n", minLandmarkDistance);
 	
-	std::vector<int> &seaCombatClusters = factionMovementInfos.at(factionId).seaCombatClusters;
-	std::vector<double> &impediments = factionMovementInfos.at(factionId).impediments;
-	std::array<std::vector<SeaLandmark>, SEA_MOVEMENT_TYPE_COUNT> &seaLandmarks = factionMovementInfos.at(factionId).seaLandmarks;
+	std::vector<int> &seaClusters = getRouteMap(factionId).seaClusters;
+	ImpedimentField &impediments = getRouteMap(factionId).impediments;
+	std::array<std::vector<SeaLandmark>, SEA_MOVEMENT_TYPE_COUNT> &seaLandmarks = getRouteMap(factionId).seaLandmarks;
 	
 	robin_hood::unordered_flat_set<size_t> openNodes;
 	robin_hood::unordered_flat_set<size_t> newOpenNodes;
@@ -874,7 +1245,7 @@ void populateSeaLandmarks(int factionId)
 	
 	for (int tileIndex = 0; tileIndex < *MapAreaTiles; tileIndex++)
 	{
-		int seaCluster = seaCombatClusters.at(tileIndex);
+		int seaCluster = seaClusters.at(tileIndex);
 		
 		if (seaCluster == -1)
 			continue;
@@ -953,12 +1324,12 @@ void populateSeaLandmarks(int factionId)
 							if (hexCost == -1)
 								continue;
 							
-							int adjacentTileSeaCluster = seaCombatClusters.at(adjacentTileIndex);
+							int adjacentTileSeaCluster = seaClusters.at(adjacentTileIndex);
 							
 							if (adjacentTileSeaCluster != seaCluster)
 								continue;
 							
-							double stepCost = static_cast<double>(hexCost) + impediments.at(adjacentTileIndex);
+							double stepCost = static_cast<double>(hexCost) + impediments.getStepCost(currentTileIndex, adjacentTileIndex);
 							
 							// update value
 							
@@ -1005,7 +1376,7 @@ void populateSeaLandmarks(int factionId)
 					for (SeaLandmark &otherSeaLandmark : landmarks)
 					{
 						size_t otherSeaLandmarkTileIndex = otherSeaLandmark.tileIndex;
-						int otherSeaLandmarkCluster = seaCombatClusters.at(otherSeaLandmarkTileIndex);
+						int otherSeaLandmarkCluster = seaClusters.at(otherSeaLandmarkTileIndex);
 						
 						if (otherSeaLandmarkCluster != seaCluster)
 							continue;
@@ -1094,7 +1465,11 @@ void populateSeaLandmarks(int factionId)
 	
 }
 
-void populateLandLandmarks(int factionId)
+/*
+Populates the landmarks of a land unit over the given clusters: the tiles it can get to from one another,
+with the transports of the faction (land transported clusters) or over the land alone (land clusters).
+*/
+static void populateLandLandmarkSet(int factionId, std::vector<int> const &clusters, std::array<std::vector<LandLandmark>, BASIC_LAND_MOVEMENT_TYPE_COUNT> &landLandmarks)
 {
 	Profiling::start("populateLandLandmarks", "precomputeRouteData");
 	
@@ -1105,10 +1480,8 @@ void populateLandLandmarks(int factionId)
 	int minLandmarkDistance = MIN_LANDMARK_DISTANCE * *MapAreaX / 80;
 	debug("\tminLandmarkDistance=%d\n", minLandmarkDistance);
 	
-	std::vector<int> &landCombatClusters = factionMovementInfos.at(factionId).landCombatClusters;
-	std::vector<double> &seaTransportWaitTimes = factionMovementInfos.at(factionId).seaTransportWaitTimes;
-	std::vector<double> &impediments = factionMovementInfos.at(factionId).impediments;
-	std::array<std::vector<LandLandmark>, BASIC_LAND_MOVEMENT_TYPE_COUNT> &landLandmarks = factionMovementInfos.at(factionId).landLandmarks;
+	std::vector<double> &seaTransportWaitTimes = getRouteMap(factionId).seaTransportWaitTimes;
+	ImpedimentField &impediments = getRouteMap(factionId).impediments;
 	
 	robin_hood::unordered_flat_set<size_t> openNodes;
 	robin_hood::unordered_flat_set<size_t> newOpenNodes;
@@ -1120,7 +1493,7 @@ void populateLandLandmarks(int factionId)
 
 	for (int tileIndex = 0; tileIndex < *MapAreaTiles; tileIndex++)
 	{
-		int landCluster = landCombatClusters.at(tileIndex);
+		int landCluster = clusters.at(tileIndex);
 
 		if (landCluster == -1)
 			continue;
@@ -1196,9 +1569,9 @@ void populateLandLandmarks(int factionId)
 							TileInfo *adjacentTileInfo = tileTransit.tileInfo;
 							int adjacentTileIndex = adjacentTileInfo->index;
 
-							// should be in same land transported cluster
+							// in the same cluster
 
-							int adjacentTileLandCluster = landCombatClusters.at(adjacentTileIndex);
+							int adjacentTileLandCluster = clusters.at(adjacentTileIndex);
 							if (adjacentTileLandCluster != landCluster)
 								continue;
 
@@ -1213,7 +1586,7 @@ void populateLandLandmarks(int factionId)
 
 								LandLandmarkTileInfo &adjacentTileLandLandmarkTileInfo = landmark.tileInfos.at(adjacentTileIndex);
 
-								double stepCost = static_cast<double>(hexCost) + impediments.at(adjacentTileIndex);
+								double stepCost = static_cast<double>(hexCost) + impediments.getStepCost(currentTileIndex, adjacentTileIndex);
 
 								// update value
 
@@ -1244,7 +1617,7 @@ void populateLandLandmarks(int factionId)
 								LandLandmarkTileInfo &adjacentTileLandLandmarkTileInfo = landmark.tileInfos.at(adjacentTileIndex);
 
 								double seaTransportWaitTime = seaTransportWaitTimes.at(adjacentTileIndex);
-								double stepCost = static_cast<double>(Rules->move_rate_roads);
+								double stepCost = static_cast<double>(Rules->move_rate_roads) + impediments.getStepCost(currentTileIndex, adjacentTileIndex);
 
 								// update value
 
@@ -1282,7 +1655,7 @@ void populateLandLandmarks(int factionId)
 
 								LandLandmarkTileInfo &adjacentTileLandLandmarkTileInfo = landmark.tileInfos.at(adjacentTileIndex);
 
-								double stepCost = static_cast<double>(hexCost) + impediments.at(adjacentTileIndex);
+								double stepCost = static_cast<double>(hexCost) + impediments.getStepCost(currentTileIndex, adjacentTileIndex);
 
 								// update value
 
@@ -1312,7 +1685,7 @@ void populateLandLandmarks(int factionId)
 							{
 								LandLandmarkTileInfo &adjacentTileLandLandmarkTileInfo = landmark.tileInfos.at(adjacentTileIndex);
 
-								double stepCost = static_cast<double>(Rules->move_rate_roads);
+								double stepCost = static_cast<double>(Rules->move_rate_roads) + impediments.getStepCost(currentTileIndex, adjacentTileIndex);
 
 								// update value
 
@@ -1366,7 +1739,7 @@ void populateLandLandmarks(int factionId)
 					for (LandLandmark &otherLandLandmark : landmarks)
 					{
 						size_t otherLandLandmarkTileIndex = otherLandLandmark.tileIndex;
-						int otherLandLandmarkCluster = landCombatClusters.at(otherLandLandmarkTileIndex);
+						int otherLandLandmarkCluster = clusters.at(otherLandLandmarkTileIndex);
 
 						if (otherLandLandmarkCluster != landCluster)
 							continue;
@@ -1455,161 +1828,41 @@ void populateLandLandmarks(int factionId)
 	
 }
 
-void populateSeaClusters(int  factionId)
+void populateLandLandmarks(int factionId)
 {
-	Profiling::start("populateSeaClusters", "precomputeRouteData");
-	
-	debug("populateSeaClusters aiFactionId=%d factionId=%d\n", aiFactionId, factionId);
-	
-	std::vector<int> &seaClusters = aiFactionMovementInfo.seaClusters;
+	RouteMap &routeMap = getRouteMap(factionId);
+	populateLandLandmarkSet(factionId, routeMap.landTransportedClusters, routeMap.landLandmarks);
+}
+
+/*
+The landmarks of the player faction over the land alone:
+they tell the time of walking apart from the time of the best way, which can go by sea.
+*/
+void populateLandOnlyLandmarks()
+{
+	populateLandLandmarkSet(aiFactionId, aiFactionMovementInfo.landClusters, aiFactionMovementInfo.landOnlyLandmarks);
+}
+
+/*
+The count of the player faction seas and their areas.
+*/
+void populateSeaClusterAreas()
+{
+	std::vector<int> &seaClusters = aiFactionMovementInfo.routeMap.seaClusters;
 	std::map<int, int> &seaClusterAreas = aiFactionMovementInfo.seaClusterAreas;
 	
-	seaClusters.resize(*MapAreaTiles); std::fill(seaClusters.begin(), seaClusters.end(), -1);
 	seaClusterAreas.clear();
+	aiFactionMovementInfo.seaClusterCount = 0;
 	
-	// availableTileIndexes
-	
-	for (int tileIndex = 0; tileIndex < *MapAreaTiles; tileIndex++)
+	for (int seaCluster : seaClusters)
 	{
-		TileInfo &tileInfo = aiData.tileInfos.at(tileIndex);
-		MAP *tile = *MapTiles + tileIndex;
-		
-		// sea and not blocked
-		
-		if (is_ocean(tile) && !tileInfo.blocks.at(factionId))
-		{
-			seaClusters.at(tileIndex) = -2;
-		}
-		
-	}
-	
-	// friendly ports
-	
-	for (int baseId = 0; baseId < *BaseCount; baseId++)
-	{
-		BASE *base = getBase(baseId);
-		MAP *baseTile = getBaseMapTile(baseId);
-		int baseTileIndex = baseTile - *MapTiles;
-		bool ocean = is_ocean(baseTile);
-		
-		// friendly
-		
-		if (!isFriendly(factionId, base->faction_id))
+		if (seaCluster < 0)
 			continue;
 		
-		// land
-		
-		if (ocean)
-			continue;
-		
-		// accesses to water
-		
-		if (!isBaseAccessesWater(baseId))
-			continue;
-		
-		// set
-		
-		seaClusters.at(baseTileIndex) = -2;
+		seaClusterAreas[seaCluster]++;
+		aiFactionMovementInfo.seaClusterCount = std::max(aiFactionMovementInfo.seaClusterCount, seaCluster + 1);
 		
 	}
-	
-	// process tiles
-	
-	std::vector<int> borderTiles;
-	std::vector<int> newBorderTiles;
-	
-	int clusterIndex = 0;
-	
-	for (int tileIndex = 0; tileIndex < *MapAreaTiles; tileIndex++)
-	{
-		// available
-		
-		if (seaClusters.at(tileIndex) != -2)
-			continue;
-		
-		// set collections
-		
-		borderTiles.clear();
-		newBorderTiles.clear();
-		
-		// insert initial tile
-		
-		seaClusters.at(tileIndex) = clusterIndex;
-		aiFactionMovementInfo.seaClusterCount = clusterIndex + 1;
-		
-		borderTiles.push_back(tileIndex);
-		
-		// expand cluster
-		
-		while (!borderTiles.empty())
-		{
-			for (int currentTileIndex : borderTiles)
-			{
-				TileInfo &currentTileInfo = aiData.tileInfos.at(currentTileIndex);
-				
-				for (TileTransit &tileTransit : currentTileInfo.tileTransits)
-				{
-					TileInfo &adjacentTileInfo = *tileTransit.tileInfo;
-					int adjacentTileIndex = adjacentTileInfo.index;
-					
-					// available
-					
-					if (seaClusters.at(adjacentTileIndex) != -2)
-						continue;
-					
-					// insert adjacent tile
-					
-					seaClusters.at(adjacentTileIndex) = clusterIndex;
-					
-					newBorderTiles.push_back(adjacentTileIndex);
-					
-				}
-				
-			}
-			
-			// swap border tiles and clear them
-			
-			borderTiles.swap(newBorderTiles);
-			newBorderTiles.clear();
-			
-		}
-		
-		// increment clusterIndex
-		
-		clusterIndex++;
-			
-	}
-	
-	// populate seaClusterAreas
-	
-	for (int tileIndex = 0; tileIndex < *MapAreaTiles; tileIndex++)
-	{
-		int seaCluster = seaClusters.at(tileIndex);
-		
-		if (seaCluster >= 0)
-		{
-			seaClusterAreas[seaCluster]++;
-		}
-		
-	}
-	
-//	if constexpr (DEBUG)
-//	{
-//		for (int tileIndex = 0; tileIndex < *MapAreaTiles; tileIndex++)
-//		{
-//			debug("\t%s %2d\n", getLocationString(*MapTiles + tileIndex), seaClusters.at(tileIndex));
-//		}
-//
-//		for (std::pair<int const, int> &seaClusterAreaEntry : seaClusterAreas)
-//		{
-//			int seaCluster = seaClusterAreaEntry.first;
-//			int seaClusterArea = seaClusterAreaEntry.second;
-//			debug("\t%3d %3d\n", seaCluster, seaClusterArea);
-//		}
-//
-//	}
-	
-	Profiling::stop("populateSeaClusters");
 	
 }
 
@@ -1631,9 +1884,9 @@ void populateLandClusters()
 	{
 		TileInfo &tileInfo = aiData.tileInfos.at(tileIndex);
 
-		// land and not blocked
+		// land
 		
-		if (tileInfo.land && !tileInfo.blocks.at(aiFactionId))
+		if (tileInfo.land)
 		{
 			landClusters.at(tileIndex) = -2;
 		}
@@ -1682,11 +1935,6 @@ void populateLandClusters()
 					// available
 					
 					if (landClusters.at(adjacentTileIndex) != -2)
-						continue;
-					
-					// not zoc
-					
-					if (tileTransit.zocs.at(aiFactionId))
 						continue;
 					
 					// insert adjacent tile
@@ -1738,124 +1986,6 @@ void populateLandClusters()
 	
 }
 
-void populateLandTransportedClusters()
-{
-	Profiling::start("populateLandTransportedClusters", "precomputeRouteData");
-	
-	debug("populateLandTransportedClusters aiFactionId=%d\n", aiFactionId);
-	
-	std::vector<double> &seaTransportWaitTimes = factionMovementInfos.at(aiFactionId).seaTransportWaitTimes;
-	std::vector<int> &landTransportedClusters = aiFactionMovementInfo.landTransportedClusters;
-	
-	landTransportedClusters.resize(*MapAreaTiles); std::fill(landTransportedClusters.begin(), landTransportedClusters.end(), -1);
-	
-	// availableTileIndexes
-	
-	for (int tileIndex = 0; tileIndex < *MapAreaTiles; tileIndex++)
-	{
-		TileInfo &tileInfo = aiData.tileInfos.at(tileIndex);
-
-		// land and not blocked
-		
-		if (tileInfo.land && !tileInfo.blocks.at(aiFactionId))
-		{
-			landTransportedClusters.at(tileIndex) = -2;
-		}
-		
-		// or sea with non infinite wait time
-		
-		if (seaTransportWaitTimes.at(tileIndex) != INF)
-		{
-			landTransportedClusters.at(tileIndex) = -2;
-		}
-		
-	}
-	
-	// landTransportedClusters
-	
-	std::vector<int> borderTiles;
-	std::vector<int> newBorderTiles;
-	
-	int clusterIndex = 0;
-	
-	for (int tileIndex = 0; tileIndex < *MapAreaTiles; tileIndex++)
-	{
-		// available
-		
-		if (landTransportedClusters.at(tileIndex) != -2)
-			continue;
-		
-		// set collections
-		
-		borderTiles.clear();
-		newBorderTiles.clear();
-		
-		// insert initial tile
-		
-		landTransportedClusters.at(tileIndex) = clusterIndex;
-		
-		borderTiles.push_back(tileIndex);
-		
-		// expand cluster
-		
-		while (!borderTiles.empty())
-		{
-			for (int currentTileIndex : borderTiles)
-			{
-				TileInfo &currentTileInfo = aiData.tileInfos[currentTileIndex];
-				
-				for (TileTransit &tileTransit : currentTileInfo.tileTransits)
-				{
-					TileInfo &adjacentTileInfo = *tileTransit.tileInfo;
-					int adjacentTileIndex = adjacentTileInfo.index;
-					
-					// available
-					
-					if (landTransportedClusters.at(adjacentTileIndex) != -2)
-						continue;
-					
-					// not zoc on land
-					
-					if (tileTransit.zocs.at(aiFactionId))
-						continue;
-					
-					// insert adjacent tile
-					
-					landTransportedClusters.at(adjacentTileIndex) = clusterIndex;
-					
-					newBorderTiles.push_back(adjacentTileIndex);
-					
-				}
-				
-			}
-			
-			// swap border tiles and clear them
-			
-			borderTiles.swap(newBorderTiles);
-			newBorderTiles.clear();
-			
-		}
-		
-		// increment clusterIndex
-		
-		clusterIndex++;
-			
-	}
-	
-//	if constexpr (DEBUG)
-//	{
-//		for (int tileIndex = 0; tileIndex < *MapAreaTiles; tileIndex++)
-//		{
-//			debug("\t%s %2d\n", getLocationString(*MapTiles + tileIndex), landTransportedClusters.at(tileIndex));
-//
-//		}
-//
-//	}
-	
-	Profiling::stop("populateLandTransportedClusters");
-	
-}
-
 void populateTransfers(int factionId)
 {
 	Profiling::start("populateTransfers", "precomputeRouteData");
@@ -1863,7 +1993,7 @@ void populateTransfers(int factionId)
 	debug("populateTransfers aiFactionId=%d factionId=%d\n", aiFactionId, factionId);
 	
 	std::vector<int> &landClusters = aiFactionMovementInfo.landClusters;
-	std::vector<int> &seaClusters = aiFactionMovementInfo.seaClusters;
+	std::vector<int> &seaClusters = aiFactionMovementInfo.routeMap.seaClusters;
 	robin_hood::unordered_flat_map<int, robin_hood::unordered_flat_map<int, std::vector<Transfer>>> &transfers = aiFactionMovementInfo.transfers;
 	robin_hood::unordered_flat_map<MAP *, std::vector<Transfer>> &oceanBaseTransfers = aiFactionMovementInfo.oceanBaseTransfers;
 	robin_hood::unordered_flat_map<int, robin_hood::unordered_flat_set<int>> &connectedClusters = aiFactionMovementInfo.connectedClusters;
@@ -1893,7 +2023,7 @@ void populateTransfers(int factionId)
 		if (!tileInfo.land)
 			continue;
 		
-		// not blocked
+		// a passenger cannot stand on a tile an unfriendly unit holds this turn
 		
 		if (tileInfo.blocks.at(factionId))
 			continue;
@@ -1926,6 +2056,11 @@ void populateTransfers(int factionId)
 			// assigned cluster
 			
 			if (seaClusterIndex == -1)
+				continue;
+			
+			// a transport can get there
+			
+			if (aiFactionMovementInfo.routeMap.seaTransportWaitTimes.at(adjacentTileIndex) == INF)
 				continue;
 			
 			// populate collections
@@ -1976,9 +2111,19 @@ void populateTransfers(int factionId)
 			
 			if (!adjacentTileInfo->ocean)
 				continue;
+
+			// not blocked
+
+			if (adjacentTileInfo->blocks.at(factionId))
+				continue;
 			
+			// a transport can get there
+			
+			if (aiFactionMovementInfo.routeMap.seaTransportWaitTimes.at(adjacentTileInfo->index) == INF)
+				continue;
+
 			// add transfer
-			
+
 			oceanBaseTransfers.at(baseTile).emplace_back(baseTile, adjacentTile);
 			
 		}
@@ -2219,55 +2364,278 @@ double getVehicleApproachTime(int vehicleId, MAP const *org, MAP const *dst)
 	VEH *vehicle = &Vehs[vehicleId];
 	return getUnitApproachTime(vehicle->faction_id, vehicle->unit_id, org, dst);
 }
-double getUnitApproachTime(int  factionId, int  unitId, MAP const* org, MAP const* dst)
+// the approach time as the landmarks and the direct formulas give it
+// the estimate to the nearest of dsts; aircraft have one destination
+static double getUnitEstimatedApproachTime(int factionId, int unitId, int unitSpeed, MovementType movementType, MAP const* org, std::vector<MAP const *> const &dsts)
 {
-	Profiling::start("- getUnitApproachTime");
-	
 	UNIT *unit = &Units[unitId];
-	int unitSpeed = getUnitSpeed(factionId, unitId);
-	MovementType movementType = getUnitBasicMovementType(factionId, unitId);
-	
-	// check cached values
-	
-	double cachedUnitApproachTime = getCachedUnitApproachTime(factionId, movementType, unit->chassis_id, unitSpeed, org, dst);
-	if (cachedUnitApproachTime >= 0)
-	{
-		Profiling::stop("- getUnitApproachTime");
-		return cachedUnitApproachTime;
-	}
-	
-	// find approach time
-	
-	double approachTime = INF;
 	
 	switch (unit->chassis_id)
 	{
 	case CHS_GRAVSHIP:
-		approachTime = getGravshipTravelTime(unitSpeed, org, dst);
-		break;
+		return getGravshipTravelTime(unitSpeed, org, dsts.front());
 	case CHS_NEEDLEJET:
 	case CHS_COPTER:
 	case CHS_MISSILE:
-		approachTime = getRangedAirTravelTime(factionId, unit->chassis_id, unitSpeed, org, dst);
-		break;
+		return getRangedAirTravelTime(factionId, unit->chassis_id, unitSpeed, org, dsts.front());
 	case CHS_CRUISER:
 	case CHS_FOIL:
-		approachTime = getSeaLApproachTime(factionId, movementType, unitSpeed, org, dst);
-		break;
+		return getSeaLApproachTime(factionId, movementType, unitSpeed, org, dsts);
 	case CHS_HOVERTANK:
 	case CHS_SPEEDER:
 	case CHS_INFANTRY:
-		approachTime = getLandLApproachTime(factionId, movementType, unitSpeed, org, dst);
-		break;
+		return getLandLApproachTime(factionId, getRouteMap(factionId).landTransportedClusters, getRouteMap(factionId).landLandmarks, movementType, unitSpeed, org, dsts);
 	}
 	
-	// store cached values
+	return INF;
 	
-	setCachedUnitApproachTime(factionId, movementType, unit->chassis_id, unitSpeed, org, dst, approachTime);
+}
+
+/*
+The tiles a unit comes to when it approaches dst: the tile itself or, when a surface unit approaches a base or a unit unfriendly to it,
+the tiles next to it that it can stand on to attack from. A land unit does not attack from the sea.
+*/
+static std::vector<MAP const *> getApproachTiles(int factionId, int unitId, MAP const* dst)
+{
+	TileInfo &dstTileInfo = aiData.getTileInfo(dst);
+	int triad = Units[unitId].triad();
 	
-	Profiling::stop("- getUnitApproachTime");
+	if (triad == TRIAD_AIR || !dstTileInfo.blocks.at(factionId))
+		return {dst};
+	
+	bool landOnly = triad == TRIAD_LAND;
+	
+	std::vector<MAP const *> approachTiles;
+	for (TileInfo *adjacentTileInfo : dstTileInfo.adjacentTileInfos)
+	{
+		if (landOnly && adjacentTileInfo->ocean)
+			continue;
+		
+		approachTiles.push_back(adjacentTileInfo->tile);
+		
+	}
+	
+	return approachTiles;
+	
+}
+
+/*
+A* over the same ground as the landmarks, for the short times they are too rough for:
+the terrain and the transports of the faction; unfriendly bases and vehicles stop nothing, they slow the way down (impediments).
+approachTiles: dst or the tiles next to it (getApproachTiles), the nearest of them counts.
+landOnly: a land unit of the player faction walks, it takes no transport.
+INF if there is no way or it takes longer than maxTime.
+*/
+static double getATravelTime(int factionId, MovementType movementType, int unitSpeed, MAP const* org, MAP const* dst, std::vector<MAP const *> const &approachTiles, bool landOnly, double maxTime)
+{
+	Profiling::start("- getATravelTime");
+	
+	bool seaUnit = movementType >= SEA_MOVEMENT_TYPE_FIRST && movementType <= SEA_MOVEMENT_TYPE_LAST;
+	RouteMap &routeMap = getRouteMap(factionId);
+	std::vector<int> &clusters = seaUnit ? routeMap.seaClusters : landOnly ? aiFactionMovementInfo.landClusters : routeMap.landTransportedClusters;
+	ImpedimentField &impediments = routeMap.impediments;
+	int transportSpeed = aiData.factionInfos.at(factionId).bestSeaTransportUnitSpeed;
+	
+	int orgIndex = org - *MapTiles;
+	int cluster = clusters.at(orgIndex);
+	
+	double unitTurnCost = static_cast<double>(Rules->move_rate_roads * unitSpeed);
+	double approachTime = INF;
+	
+	robin_hood::unordered_flat_set<int> goalTileIndexes;
+	for (MAP const *approachTile : approachTiles)
+	{
+		int approachTileIndex = approachTile - *MapTiles;
+		
+		if (cluster != -1 && clusters.at(approachTileIndex) == cluster)
+		{
+			goalTileIndexes.insert(approachTileIndex);
+		}
+		
+	}
+	
+	// the approach tiles are next to dst unless dst itself is the one
+	double goalDistance = approachTiles.size() == 1 && approachTiles.front() == dst ? 0.0 : 1.0;
+	// the guess of the time left: a move for a tile at sea, a few road steps for a tile on land
+	// a guess of a whole move on land stops at a straight way before a road around it is tried
+	double guessTileCost = seaUnit ? 1.0 : std::min(1.0, A_GUESS_ROAD_STEPS / static_cast<double>(Rules->move_rate_roads));
+	auto getRemainingTime = [&](MAP const *tile) { return guessTileCost * std::max(0.0, getRouteVectorDistance(tile, dst) - goalDistance) / static_cast<double>(unitSpeed); };
+	
+	robin_hood::unordered_flat_map<int, double> travelTimes;
+	std::priority_queue<FValue, std::vector<FValue>, FValueComparator> openNodes;
+	
+	if (!goalTileIndexes.empty())
+	{
+		travelTimes[orgIndex] = 0.0;
+		openNodes.push({orgIndex, getRemainingTime(org)});
+	}
+	
+	while (!openNodes.empty())
+	{
+		int currentTileIndex = openNodes.top().tileIndex;
+		openNodes.pop();
+		
+		double currentTileTravelTime = travelTimes.at(currentTileIndex);
+		
+		if (goalTileIndexes.find(currentTileIndex) != goalTileIndexes.end())
+		{
+			approachTime = currentTileTravelTime;
+			break;
+		}
+		
+		TileInfo &currentTileInfo = aiData.getTileInfo(currentTileIndex);
+		
+		for (TileTransit &tileTransit : currentTileInfo.tileTransits)
+		{
+			TileInfo &adjacentTileInfo = *tileTransit.tileInfo;
+			int adjacentTileIndex = adjacentTileInfo.index;
+			
+			if (clusters.at(adjacentTileIndex) != cluster)
+				continue;
+			
+			// the step costs are those of the landmarks
+			
+			double impediment = impediments.getStepCost(currentTileIndex, adjacentTileIndex);
+			double stepTime;
+			
+			if (seaUnit || (!currentTileInfo.ocean && !adjacentTileInfo.ocean))
+			{
+				int hexCost = tileTransit.averageHexCosts.at(movementType);
+				if (hexCost == -1)
+					continue;
+				
+				stepTime = (static_cast<double>(hexCost) + impediment) / unitTurnCost;
+				
+			}
+			else if (currentTileInfo.ocean && adjacentTileInfo.ocean)
+			{
+				int hexCost = tileTransit.averageHexCosts.at(MT_SEA);
+				if (hexCost == -1 || transportSpeed <= 0)
+					continue;
+				
+				stepTime = (static_cast<double>(hexCost) + impediment) / static_cast<double>(Rules->move_rate_roads * transportSpeed);
+				
+			}
+			else
+			{
+				// boarding takes the wait for a transport too
+				
+				double waitTime = adjacentTileInfo.ocean ? routeMap.seaTransportWaitTimes.at(adjacentTileIndex) : 0.0;
+				if (waitTime == INF)
+					continue;
+				
+				stepTime = waitTime + (static_cast<double>(Rules->move_rate_roads) + impediment) / unitTurnCost;
+				
+			}
+			
+			double travelTime = currentTileTravelTime + stepTime;
+			
+			if (travelTime > maxTime)
+				continue;
+			
+			if (travelTimes.find(adjacentTileIndex) == travelTimes.end() || travelTime < travelTimes.at(adjacentTileIndex))
+			{
+				travelTimes[adjacentTileIndex] = travelTime;
+				openNodes.push({adjacentTileIndex, travelTime + getRemainingTime(adjacentTileInfo.tile)});
+			}
+			
+		}
+		
+	}
+	
+	Profiling::stop("- getATravelTime");
 	return approachTime;
 	
+}
+
+/*
+The one way every travel time is found, for the player faction and for the other ones alike:
+1. the tiles the unit comes to: dst or the tiles next to it (getApproachTiles);
+2. the landmarks (surface units) or the range (air units) over the map data of the unit's faction;
+3. A* over the same map data for the short times, which the landmarks are too rough for.
+Unfriendly units never close a way, they price it (impediments).
+INF: there is no way by the terrain, the transports or the airbases.
+*/
+static double getRouteTravelTime(int factionId, int unitId, int unitSpeed, MAP const* org, MAP const* dst)
+{
+	if (unitSpeed <= 0)
+		return INF;
+	
+	Profiling::start("- getRouteTravelTime");
+	
+	UNIT *unit = &Units[unitId];
+	MovementType basicMovementType = getUnitBasicMovementType(factionId, unitId);
+	MovementType movementType = getUnitMovementType(factionId, unitId);
+	
+	// every computed answer is cached, whether it comes from the landmarks or from A*
+	
+	long long cacheKey = getUnitTravelTimeCacheKey(factionId, movementType, unit->chassis_id, unitSpeed, org, dst);
+	
+	robin_hood::unordered_flat_map<long long, double>::const_iterator cachedTimeIterator = cachedUnitTravelTimes.find(cacheKey);
+	if (cachedTimeIterator != cachedUnitTravelTimes.end())
+	{
+		Profiling::stop("- getRouteTravelTime");
+		return cachedTimeIterator->second;
+	}
+	
+	// approximate time to the nearest of the approach tiles
+	
+	std::vector<MAP const *> approachTiles = getApproachTiles(factionId, unitId, dst);
+	
+	double travelTime = approachTiles.empty() ? INF : getUnitEstimatedApproachTime(factionId, unitId, unitSpeed, basicMovementType, org, approachTiles);
+
+	// a land unit coming from outside the screen cell of the destination pays half the fee on the way in:
+	// the destination is what it comes for, only the cells it goes through screen it
+
+	double screenCellEntryTime = 0.0;
+
+	if (unit->triad() == TRIAD_LAND)
+	{
+		ImpedimentField const &impediments = getRouteMap(factionId).impediments;
+
+		if (!impediments.screenCells.empty())
+		{
+			int dstCell = impediments.screenCells.at(dst - *MapTiles);
+
+			if (dstCell != -1 && impediments.screenCells.at(org - *MapTiles) != dstCell)
+			{
+				screenCellEntryTime = impediments.screenCellBorderCost / static_cast<double>(Rules->move_rate_roads * unitSpeed);
+			}
+
+		}
+
+	}
+
+	if (travelTime != INF)
+	{
+		travelTime = std::max(0.0, travelTime - screenCellEntryTime);
+	}
+
+	// the landmarks are too rough for short ways
+
+	double aThreshold = factionId == aiFactionId ? A_TRAVEL_TIME_THRESHOLD : A_APPROACH_TIME_THRESHOLD;
+
+	if (unit->triad() != TRIAD_AIR && travelTime < aThreshold)
+	{
+		double aTravelTime = getATravelTime(factionId, movementType, unitSpeed, org, dst, approachTiles, false, INF);
+
+		if (aTravelTime != INF)
+		{
+			travelTime = std::max(0.0, aTravelTime - screenCellEntryTime);
+		}
+
+	}
+	
+	cachedUnitTravelTimes[cacheKey] = travelTime;
+	
+	Profiling::stop("- getRouteTravelTime");
+	return travelTime;
+	
+}
+
+double getUnitApproachTime(int  factionId, int  unitId, MAP const* org, MAP const* dst)
+{
+	return getRouteTravelTime(factionId, unitId, getUnitSpeed(factionId, unitId), org, dst);
 }
 
 double getGravshipTravelTime(int vechicleSpeed, MAP const* org, MAP const* dst)
@@ -2282,13 +2650,13 @@ double getGravshipTravelTime(int vechicleSpeed, MAP const* org, MAP const* dst)
 
 }
 
-double getRangedAirTravelTime(int UNUSED(factionId), int chassisId, int unitSpeed, MAP const* org, MAP const* dst)
+double getRangedAirTravelTime(int factionId, int chassisId, int unitSpeed, MAP const* org, MAP const* dst)
 {
 	assert(chassisId == CHS_NEEDLEJET || chassisId == CHS_COPTER || chassisId == CHS_MISSILE);
 	assert(unitSpeed > 0);
 	
 	// same air cluster
-	if (!isSameAirCluster(chassisId, unitSpeed, org, dst))
+	if (!isSameEnemyAirCluster(factionId, chassisId, unitSpeed, org, dst))
 		return INF;
 	
 	// approach time
@@ -2299,7 +2667,7 @@ double getRangedAirTravelTime(int UNUSED(factionId), int chassisId, int unitSpee
 
 }
 
-double getSeaLApproachTime(int factionId, MovementType movementType, int unitSpeed, MAP const* org, MAP const* dst)
+double getSeaLApproachTime(int factionId, MovementType movementType, int unitSpeed, MAP const* org, std::vector<MAP const *> const &dsts)
 {
 	Profiling::start("- getSeaLApproachTime");
 	
@@ -2307,46 +2675,67 @@ double getSeaLApproachTime(int factionId, MovementType movementType, int unitSpe
 	assert(movementType >= SEA_MOVEMENT_TYPE_FIRST && movementType <= SEA_MOVEMENT_TYPE_LAST);
 	assert(unitSpeed > 0);
 	assert(isOnMap(org));
-	assert(isOnMap(dst));
 	
-	FactionMovementInfo &factionMovementInfo = factionMovementInfos.at(factionId);
-	std::vector<int> &combatClusters = factionMovementInfo.seaCombatClusters;
+	RouteMap &routeMap = getRouteMap(factionId);
+	std::vector<int> &clusters = routeMap.seaClusters;
 	
 	int seaMovementTypeIndex = movementType - SEA_MOVEMENT_TYPE_FIRST;
 	
 	int orgTileIndex = org - *MapTiles;
-	int dstTileIndex = dst - *MapTiles;
 	
-	int orgCombatCluster = combatClusters.at(orgTileIndex);
-	int dstCombatCluster = combatClusters.at(dstTileIndex);
+	int orgCluster = clusters.at(orgTileIndex);
 	
-	if (orgCombatCluster == -1 || dstCombatCluster == -1 || orgCombatCluster != dstCombatCluster)
+	// destinations in the cluster of the origin
+	
+	std::array<int, ANGLE_COUNT> dstTileIndexes;
+	int dstCount = 0;
+	for (MAP const *dst : dsts)
+	{
+		assert(isOnMap(dst));
+		assert(dstCount < ANGLE_COUNT);
+		
+		int dstTileIndex = dst - *MapTiles;
+		if (orgCluster != -1 && clusters.at(dstTileIndex) == orgCluster)
+		{
+			dstTileIndexes.at(dstCount++) = dstTileIndex;
+		}
+		
+	}
+	
+	if (dstCount == 0)
 	{
 		Profiling::stop("- getSeaLApproachTime");
 		return INF;
 	}
 	
-	int landmarkCount = 0;
-	double maxLandmarkMovementCost = 0.0;
+	// the largest landmark difference for each destination
 	
-	for (SeaLandmark &landmark : factionMovementInfo.seaLandmarks.at(seaMovementTypeIndex))
+	std::array<double, ANGLE_COUNT> maxLandmarkMovementCosts;
+	maxLandmarkMovementCosts.fill(0.0);
+	
+	int landmarkCount = 0;
+	
+	for (SeaLandmark &landmark : routeMap.seaLandmarks.at(seaMovementTypeIndex))
 	{
 		int landmarkTileIndex = landmark.tileIndex;
-		int landmarkCombatCluster = combatClusters.at(landmarkTileIndex);
+		int landmarkCluster = clusters.at(landmarkTileIndex);
 		
 		// reachable landmark
 		
-		if (landmarkCombatCluster == -1 || landmarkCombatCluster != orgCombatCluster)
+		if (landmarkCluster == -1 || landmarkCluster != orgCluster)
 			continue;
 		
 		// landmarkApproachTime
 		
-		double landmarkMovementCost = abs(landmark.tileInfos.at(dstTileIndex).movementCost - landmark.tileInfos.at(orgTileIndex).movementCost);
+		double orgMovementCost = landmark.tileInfos.at(orgTileIndex).movementCost;
 		
-		// update max
+		for (int i = 0; i < dstCount; i++)
+		{
+			double landmarkMovementCost = abs(landmark.tileInfos.at(dstTileIndexes.at(i)).movementCost - orgMovementCost);
+			maxLandmarkMovementCosts.at(i) = std::max(maxLandmarkMovementCosts.at(i), landmarkMovementCost);
+		}
 		
 		landmarkCount++;
-		maxLandmarkMovementCost = std::max(maxLandmarkMovementCost, landmarkMovementCost);
 		
 	}
 	
@@ -2357,509 +2746,192 @@ double getSeaLApproachTime(int factionId, MovementType movementType, int unitSpe
 		return INF;
 	}
 
-	double maxLandmarkTravelTime = maxLandmarkMovementCost / static_cast<double>(Rules->move_rate_roads * unitSpeed);
+	double nearestMovementCost = *std::min_element(maxLandmarkMovementCosts.begin(), maxLandmarkMovementCosts.begin() + dstCount);
+	double nearestTravelTime = nearestMovementCost / static_cast<double>(Rules->move_rate_roads * unitSpeed);
 
 	Profiling::stop("- getSeaLApproachTime");
-	return maxLandmarkTravelTime;
+	return nearestTravelTime;
 	
 }
 
-double getLandLApproachTime(int factionId, MovementType movementType, int unitSpeed, MAP const* org, MAP const* dst)
+/*
+The landmark time of a land unit between org and the nearest of dsts.
+clusters, landLandmarks: the tiles the unit can get to from one another and the landmarks over them,
+with the transports of the faction or over the land alone.
+*/
+double getLandLApproachTime(int factionId, std::vector<int> const &clusters, std::array<std::vector<LandLandmark>, BASIC_LAND_MOVEMENT_TYPE_COUNT> &landLandmarks, MovementType movementType, int unitSpeed, MAP const* org, std::vector<MAP const *> const &dsts)
 {
-//	debug("getLandLApproachTime( factionId=%d movementType=%d unitSpeed=%d org=%s dst=%s )\n", factionId, movementType, unitSpeed, getLocationString(org), getLocationString(dst));
-
 	Profiling::start("- getLandLApproachTime");
 	
 	assert(factionId >= 0 && factionId < MaxPlayerNum);
 	assert(movementType >= BASIC_LAND_MOVEMENT_TYPE_FIRST && movementType <= BASIC_LAND_MOVEMENT_TYPE_LAST);
 	assert(unitSpeed > 0);
 	assert(isOnMap(org));
-	assert(isOnMap(dst));
 	
 	FactionInfo &factionInfo = aiData.factionInfos.at(factionId);
-	FactionMovementInfo &factionMovementInfo = factionMovementInfos.at(factionId);
-	std::vector<int> &combatClusters = factionMovementInfo.landCombatClusters;
 	
 	int landMovementTypeIndex = movementType - LAND_MOVEMENT_TYPE_FIRST;
 	
 	int orgTileIndex = org - *MapTiles;
-	int dstTileIndex = dst - *MapTiles;
 	
-	int orgCombatCluster = combatClusters.at(orgTileIndex);
-	int dstCombatCluster = combatClusters.at(dstTileIndex);
+	int orgCluster = clusters.at(orgTileIndex);
 	
-	if (orgCombatCluster == -1 || dstCombatCluster == -1 || orgCombatCluster != dstCombatCluster)
+	// destinations in the cluster of the origin
+	
+	std::array<int, ANGLE_COUNT> dstTileIndexes;
+	int dstCount = 0;
+	for (MAP const *dst : dsts)
+	{
+		assert(isOnMap(dst));
+		assert(dstCount < ANGLE_COUNT);
+		
+		int dstTileIndex = dst - *MapTiles;
+		if (orgCluster != -1 && clusters.at(dstTileIndex) == orgCluster)
+		{
+			dstTileIndexes.at(dstCount++) = dstTileIndex;
+		}
+		
+	}
+	
+	if (dstCount == 0)
 	{
 		Profiling::stop("- getLandLApproachTime");
 		return INF;
 	}
 	
-	int landmarkCount = 0;
-	double maxLandmarkTravelTime = 0.0;
+	// the time between a landmark and a tile; INF: the way takes a transport the faction does not have
 	
-	for (LandLandmark &landmark : factionMovementInfo.landLandmarks.at(landMovementTypeIndex))
+	auto getLandmarkTravelTime = [&](LandLandmarkTileInfo const &tileInfo) -> double
+	{
+		double travelTime =
+			+ tileInfo.seaTransportWaitTime
+			+ tileInfo.landMovementCost / static_cast<double>(Rules->move_rate_roads * unitSpeed)
+		;
+		
+		if (tileInfo.seaMovementCost > 0.0)
+		{
+			if (factionInfo.bestSeaTransportUnitSpeed <= 0)
+			{
+				debug("ERROR: bestSeaTransportUnitSpeed <= 0 AND seaMovementCost > 0.0.\n");
+				return INF;
+			}
+			
+			travelTime += tileInfo.seaMovementCost / static_cast<double>(Rules->move_rate_roads * factionInfo.bestSeaTransportUnitSpeed);
+			
+		}
+		
+		return travelTime;
+		
+	};
+	
+	// the largest landmark difference for each destination, negative until there is one
+	
+	std::array<double, ANGLE_COUNT> maxLandmarkTravelTimes;
+	maxLandmarkTravelTimes.fill(-1.0);
+	
+	int landmarkCount = 0;
+	
+	for (LandLandmark &landmark : landLandmarks.at(landMovementTypeIndex))
 	{
 		int landmarkTileIndex = landmark.tileIndex;
-		int landmarkCombatCluster = combatClusters.at(landmarkTileIndex);
+		int landmarkCluster = clusters.at(landmarkTileIndex);
 		
 		// reachable landmark
 		
-		if (landmarkCombatCluster == -1 || landmarkCombatCluster != orgCombatCluster)
+		if (landmarkCluster == -1 || landmarkCluster != orgCluster)
 			continue;
-		
-		LandLandmarkTileInfo &orgLandLandmarkTileInfo = landmark.tileInfos.at(orgTileIndex);
-		LandLandmarkTileInfo &dstLandLandmarkTileInfo = landmark.tileInfos.at(dstTileIndex);
 		
 		// landmarkApproachTime
 		
-		double orgLandmarkTravelTime;
-		double dstLandmarkTravelTime;
-		if (factionInfo.bestSeaTransportUnitSpeed <= 0)
+		double orgLandmarkTravelTime = getLandmarkTravelTime(landmark.tileInfos.at(orgTileIndex));
+		if (orgLandmarkTravelTime == INF)
+			continue;
+		
+		for (int i = 0; i < dstCount; i++)
 		{
-			if (orgLandLandmarkTileInfo.seaMovementCost > 0.0 || dstLandLandmarkTileInfo.seaMovementCost > 0.0)
-			{
-				debug("ERROR: bestSeaTransportUnitSpeed <= 0 AND seaMovementCost > 0.0.\n");
+			double dstLandmarkTravelTime = getLandmarkTravelTime(landmark.tileInfos.at(dstTileIndexes.at(i)));
+			if (dstLandmarkTravelTime == INF)
 				continue;
-			}
 			
-			orgLandmarkTravelTime =
-				+ orgLandLandmarkTileInfo.seaTransportWaitTime
-				+ orgLandLandmarkTileInfo.landMovementCost / static_cast<double>(Rules->move_rate_roads * unitSpeed)
-			;
-			dstLandmarkTravelTime =
-				+ dstLandLandmarkTileInfo.seaTransportWaitTime
-				+ dstLandLandmarkTileInfo.landMovementCost / static_cast<double>(Rules->move_rate_roads * unitSpeed)
-			;
+			maxLandmarkTravelTimes.at(i) = std::max(maxLandmarkTravelTimes.at(i), abs(dstLandmarkTravelTime - orgLandmarkTravelTime));
 			
 		}
-		else
-		{
-			orgLandmarkTravelTime =
-				+ orgLandLandmarkTileInfo.seaTransportWaitTime
-				+ orgLandLandmarkTileInfo.seaMovementCost / static_cast<double>(Rules->move_rate_roads * factionInfo.bestSeaTransportUnitSpeed)
-				+ orgLandLandmarkTileInfo.landMovementCost / static_cast<double>(Rules->move_rate_roads * unitSpeed)
-			;
-			dstLandmarkTravelTime =
-				+ dstLandLandmarkTileInfo.seaTransportWaitTime
-				+ dstLandLandmarkTileInfo.seaMovementCost / static_cast<double>(Rules->move_rate_roads * factionInfo.bestSeaTransportUnitSpeed)
-				+ dstLandLandmarkTileInfo.landMovementCost / static_cast<double>(Rules->move_rate_roads * unitSpeed)
-			;
-			
-		}
-		
-		double landmarkTravelTime = abs(dstLandmarkTravelTime - orgLandmarkTravelTime);
-		
-		// update max
 		
 		landmarkCount++;
-		maxLandmarkTravelTime = std::max(maxLandmarkTravelTime, landmarkTravelTime);
 		
 	}
 	
 	if (landmarkCount == 0)
 	{
 		debug("ERROR: no suitable landmark.\n");
+		Profiling::stop("- getLandLApproachTime");
 		return INF;
 	}
 
+	double nearestTravelTime = INF;
+	for (int i = 0; i < dstCount; i++)
+	{
+		if (maxLandmarkTravelTimes.at(i) >= 0.0)
+		{
+			nearestTravelTime = std::min(nearestTravelTime, maxLandmarkTravelTimes.at(i));
+		}
+		
+	}
+	
 	Profiling::stop("- getLandLApproachTime");
-	return maxLandmarkTravelTime;
+	return nearestTravelTime;
 	
 }
 
-double getLandLMovementCost(int factionId, MovementType movementType, MAP *org, MAP *dst)
+double getUnitTravelTime(int  factionId, int  unitId, int unitSpeed, MAP const* org, MAP const* dst)
 {
-	Profiling::start("- getLandLMovementCost");
-	
-	assert(factionId >= 0 && factionId < MaxPlayerNum);
-	assert(movementType >= BASIC_LAND_MOVEMENT_TYPE_FIRST && movementType <= BASIC_LAND_MOVEMENT_TYPE_LAST);
-	assert(isOnMap(org));
-	assert(isOnMap(dst));
-	
-	FactionMovementInfo &factionMovementInfo = factionMovementInfos.at(factionId);
-	
-	int landMovementTypeIndex = movementType - LAND_MOVEMENT_TYPE_FIRST;
-	
-	int orgTileIndex = org - *MapTiles;
-	int dstTileIndex = dst - *MapTiles;
-	
-	// same land combat cluster
-	
-	if (!isSameLandCombatCluster(org, dst))
-	{
-		Profiling::stop("- getLandLMovementCost");
-		return INF;
-	}
-	
-	int landmarkCount = 0;
-	double maxLandmarkLandMovementCost = 0.0;
-	
-	for (LandLandmark &landmark : factionMovementInfo.landLandmarks.at(landMovementTypeIndex))
-	{
-		int landmarkTileIndex = landmark.tileIndex;
-		MAP *landmarkTile = *MapTiles + landmarkTileIndex;
-		
-		// same combat cluster
-		
-		if (!isSameLandCombatCluster(org, landmarkTile))
-			continue;
-		
-		LandLandmarkTileInfo &orgLandLandmarkTileInfo = landmark.tileInfos.at(orgTileIndex);
-		LandLandmarkTileInfo &dstLandLandmarkTileInfo = landmark.tileInfos.at(dstTileIndex);
-		
-		// landmarkLandMovementCost
-		
-		double orgLandmarkLandMovementCost = orgLandLandmarkTileInfo.landMovementCost;
-		double dstLandmarkLandMovementCost = dstLandLandmarkTileInfo.landMovementCost;
-		
-		double landmarkLandMovementCost = abs(dstLandmarkLandMovementCost - orgLandmarkLandMovementCost);
-		
-		// update max
-		
-		landmarkCount++;
-		maxLandmarkLandMovementCost = std::max(maxLandmarkLandMovementCost, landmarkLandMovementCost);
-		
-	}
-	
-	if (landmarkCount == 0)
-	{
-		debug("ERROR: no suitable landmark.\n");
-		Profiling::stop("- getLandLMovementCost");
-		return INF;
-	}
+	return getRouteTravelTime(factionId, unitId, unitSpeed, org, dst);
+}
 
-	Profiling::stop("- getLandLMovementCost");
-	return maxLandmarkLandMovementCost;
-	
+double getVehicleTravelTime(int vehicleId, MAP const *org, MAP const *dst)
+{
+	VEH &vehicle = Vehs[vehicleId];
+	return getUnitTravelTime(vehicle.faction_id, vehicle.unit_id, getVehicleSpeed(vehicleId), org, dst);
+}
+double getVehicleTravelTime(int  vehicleId, MAP const* dst)
+{
+	return getVehicleTravelTime(vehicleId, getVehicleMapTile(vehicleId), dst);
 }
 
 /*
- * attack: true if attacking destination
- */
-double getUnitTravelTime(int  factionId, int  unitId, int unitSpeed, MAP const* org, MAP const* dst, bool  attack)
+The time a land unit of the player faction takes to walk from org to dst with no transport,
+found the way getRouteTravelTime finds its time: the landmarks over the land alone, A* for the short times.
+INF: there is no way by land, or walking takes longer than maxTime.
+*/
+double getUnitLandTravelTime(int unitId, int unitSpeed, MAP const* org, MAP const* dst, double maxTime)
 {
-	// unreachable destination is cheaper to detect than to look up
+	assert(Units[unitId].triad() == TRIAD_LAND);
 	
-	if (!isUnitDestinationReachable(unitId, org, dst))
+	if (unitSpeed <= 0)
 		return INF;
 	
-	// every computed answer is cached here, whether it comes from the landmarks or from A*
+	std::vector<MAP const *> approachTiles = getApproachTiles(aiFactionId, unitId, dst);
 	
-	long long cacheKey = getUnitTravelTimeCacheKey(factionId, unitId, unitSpeed, attack, org, dst);
+	if (approachTiles.empty())
+		return INF;
 	
-	robin_hood::unordered_flat_map<long long, double>::const_iterator cachedUnitTravelTimeIterator = cachedUnitTravelTimes.find(cacheKey);
-	if (cachedUnitTravelTimeIterator != cachedUnitTravelTimes.end())
-		return cachedUnitTravelTimeIterator->second;
-	
-	double travelTime = getUnitApproachTime(factionId, unitId, org, dst);
-	
-	// enhance short movement with A algorithm
+	double travelTime = getLandLApproachTime
+	(
+		aiFactionId, aiFactionMovementInfo.landClusters, aiFactionMovementInfo.landOnlyLandmarks,
+		getUnitBasicMovementType(aiFactionId, unitId), unitSpeed, org, approachTiles
+	);
 	
 	if (travelTime < A_TRAVEL_TIME_THRESHOLD)
 	{
-		travelTime = getATravelTime(getUnitMovementType(factionId, unitId), unitSpeed, org, dst, attack);
+		travelTime = getATravelTime(aiFactionId, getUnitMovementType(aiFactionId, unitId), unitSpeed, org, dst, approachTiles, true, maxTime);
 	}
 	
-	cachedUnitTravelTimes[cacheKey] = travelTime;
-	
-	return travelTime;
+	return travelTime > maxTime ? INF : travelTime;
 	
 }
-/*
-The exact path computation takes a land unit on an ocean tile as aboard a transport.
-A land vehicle in a sea base is not: the exact computation does not apply to it and the approximate time is used.
-*/
-static bool isLandVehicleOnOceanWithoutTransport(int vehicleId, MAP const *org)
+double getVehicleLandTravelTime(int vehicleId, MAP const* dst, double maxTime)
 {
-	return
-		getVehicle(vehicleId)->triad() == TRIAD_LAND
-		&&
-		org == getVehicleMapTile(vehicleId)
-		&&
-		is_ocean(const_cast<MAP *>(org))
-		&&
-		getVehicleTransportId(vehicleId) == -1
-	;
-}
-
-double getVehicleTravelTime(int vehicleId, MAP const *org, MAP const *dst, bool attack)
-{
-	VEH &vehicle = Vehs[vehicleId];
-	int unitSpeed = getVehicleSpeed(vehicleId);
-
-	if (isLandVehicleOnOceanWithoutTransport(vehicleId, org))
-	{
-		return isUnitDestinationReachable(vehicle.unit_id, org, dst) ? getUnitApproachTime(vehicle.faction_id, vehicle.unit_id, org, dst) : INF;
-	}
-
-	return getUnitTravelTime(vehicle.faction_id, vehicle.unit_id, unitSpeed, org, dst, attack);
-}
-double getVehicleTravelTime(int  vehicleId, MAP const* dst, bool  attack)
-{
-	return getVehicleTravelTime(vehicleId, getVehicleMapTile(vehicleId), dst, attack);
-}
-
-// ==================================================
-// A* path finding algorithm
-// ==================================================
-
-/**
-Computes A* travel time for *player* faction.
-attack: true if attacking destination
-*/
-double getATravelTime(MovementType movementType, int  vehicleSpeed, MAP const* org, MAP const* dst, bool  attack)
-{
-//	debug("getATravelTime movementType=%d speed=%d %s->%s\n", movementType, speed, getLocationString(org), getLocationString(dst));
-	
-	Profiling::start("- getATravelTime");
-	
-	int orgIndex = org - *MapTiles;
-	int dstIndex = dst - *MapTiles;
-	
-	// at dst
-	
-	if (org == dst)
-	{
-		Profiling::stop("- getATravelTime");
-		return 0.0;
-	}
-
-	// org cluster
-	
-	int orgCluster = -1;
-	
-	switch (movementType)
-	{
-	case MT_AIR:
-		
-		// no cluster restriction
-		
-		break;
-		
-	case MT_SEA:
-	case MT_SEA_NATIVE:
-		
-		orgCluster = getSeaCluster(org);
-		
-		break;
-		
-	case MT_LAND:
-	case MT_LAND_NATIVE:
-	case MT_LAND_EASY:
-	case MT_LAND_HOVER:
-	case MT_LAND_NATIVE_HOVER:
-		
-		orgCluster = getLandTransportedCluster(org);
-		
-		break;
-		
-	}
-	
-	// initialize collections
-	
-	robin_hood::unordered_flat_map<int, double> travelTimes;
-	std::priority_queue<FValue, std::vector<FValue>, FValueComparator> openNodes;
-	
-	travelTimes[orgIndex] = 0.0;
-	double orgF = getRouteVectorDistance(org, dst) / static_cast<double>(vehicleSpeed);
-	openNodes.push({orgIndex, orgF});
-	
-	// process path
-	
-	double aTravelTime = INF;
-	
-	while (!openNodes.empty())
-	{
-		// get top node and remove it from list
-
-		FValue currentOpenNode = openNodes.top();
-		openNodes.pop();
-		
-		// get current tile data
-		
-		int currentTileIndex = currentOpenNode.tileIndex;
-		TileInfo &currentTileInfo = aiData.getTileInfo(currentTileIndex);
-		
-		double currentTileTravelTime = travelTimes.at(currentTileIndex);
-		
-		// check surrounding tiles
-		
-		for (TileTransit &tileTransit : currentTileInfo.tileTransits)
-		{
-			TileInfo &adjacentTileInfo = *tileTransit.tileInfo;
-			int adjacentTileIndex = adjacentTileInfo.index;
-			MAP *adjacentTile = adjacentTileInfo.tile;
-			
-			// within cluster for surface vehicle
-			
-			switch (movementType)
-			{
-			case MT_AIR:
-				
-				// no cluster restriction
-				
-				break;
-				
-			case MT_SEA:
-			case MT_SEA_NATIVE:
-				{
-					if (getSeaCluster(adjacentTile) != orgCluster)
-						continue;
-				}
-				
-				break;
-				
-			case MT_LAND:
-			case MT_LAND_NATIVE:
-			case MT_LAND_EASY:
-			case MT_LAND_HOVER:
-			case MT_LAND_NATIVE_HOVER:
-				{
-					if (getLandTransportedCluster(adjacentTile) != orgCluster)
-						continue;
-				}
-				
-				break;
-				
-			}
-			
-			// not blocked
-			
-			if (adjacentTileInfo.blocks.at(aiFactionId))
-				continue;
-			
-			// stepTime and movement restrictions by movementType
-			
-			double stepTime = INF;
-			
-			switch (movementType)
-			{
-			case MT_AIR:
-			case MT_SEA:
-			case MT_SEA_NATIVE:
-				{
-					// hexCost
-					
-					int hexCost = tileTransit.averageHexCosts.at(movementType);
-					
-					// sensible hexCost
-					
-					if (hexCost == -1)
-						continue;
-					
-					// stepTime
-					
-					stepTime = static_cast<double>(hexCost) / static_cast<double>(Rules->move_rate_roads * vehicleSpeed);
-					
-				}
-				
-				break;
-				
-			case MT_LAND:
-			case MT_LAND_NATIVE:
-			case MT_LAND_EASY:
-			case MT_LAND_HOVER:
-			case MT_LAND_NATIVE_HOVER:
-				
-				// movement restrictions by surface type
-				
-				if (!currentTileInfo.ocean && !adjacentTileInfo.ocean) // land-land
-				{
-					// not zoc (could be within the cluster but specific movement can still be restricted by zoc)
-					
-					if (tileTransit.zocs.at(aiFactionId))
-						continue;
-					
-					// hexCost
-					// single road turn if attacking
-
-					int hexCost = adjacentTileInfo.tile == dst && attack ? Rules->move_rate_roads : tileTransit.averageHexCosts.at(movementType);
-					
-					// sensible hexCost
-					
-					if (hexCost == -1)
-						continue;
-					
-					// stepTime
-					
-					stepTime = static_cast<double>(hexCost) / static_cast<double>(Rules->move_rate_roads * vehicleSpeed);
-					
-				}
-				else if (currentTileInfo.ocean && adjacentTileInfo.ocean) // sea-sea transport movement
-				{
-					// hexCost for transport movement
-					
-					int hexCost = tileTransit.averageHexCosts.at(MT_SEA);
-					
-					// sensible hexCost
-					
-					if (hexCost == -1)
-						continue;
-					
-					// stepTime
-					
-					stepTime = static_cast<double>(hexCost) / static_cast<double>(Rules->move_rate_roads * aiFactionInfo->bestSeaTransportUnitSpeed);
-					
-				}
-				else if (!currentTileInfo.ocean && adjacentTileInfo.ocean) // boarding
-				{
-					// transport is available
-					
-					double seaTransportWaitTime = factionMovementInfos.at(aiFactionId).seaTransportWaitTimes.at(adjacentTileIndex);
-					
-					if (seaTransportWaitTime == INF)
-						continue;
-					
-					// stepTime
-					
-					stepTime = seaTransportWaitTime;
-					
-				}
-				else if (currentTileInfo.ocean && !adjacentTileInfo.ocean) // unboarding
-				{
-					// stepTime
-					
-					stepTime = static_cast<double>(Rules->move_rate_roads) / static_cast<double>(Rules->move_rate_roads * vehicleSpeed);
-					
-				}
-				
-				break;
-				
-			}
-			
-			// travelTime
-			
-			double travelTime = currentTileTravelTime + stepTime;
-			
-			// exit condition
-			
-			if (adjacentTileIndex == dstIndex)
-			{
-				aTravelTime = travelTime;
-				while(!openNodes.empty()) openNodes.pop();
-				break;
-			}
-			
-			// set value
-			
-			if (travelTimes.find(adjacentTileIndex) == travelTimes.end() || travelTime < travelTimes.at(adjacentTileIndex))
-			{
-				travelTimes[adjacentTileIndex] = travelTime;
-				
-				// f value
-				
-				double adjacentTileF = travelTime + getRouteVectorDistance(adjacentTile, dst) / static_cast<double>(vehicleSpeed);
-				openNodes.push({adjacentTileIndex, adjacentTileF});
-				
-			}
-			
-		}
-		
-	}
-	
-	Profiling::stop("- getATravelTime");
-	return aTravelTime;
-	
+	return getUnitLandTravelTime(Vehs[vehicleId].unit_id, getVehicleSpeed(vehicleId), getVehicleMapTile(vehicleId), dst, maxTime);
 }
 
 //double getUnitATravelTime(int unitId, int speed, MAP *org, MAP *dst, bool attackDestination)
@@ -2954,6 +3026,10 @@ double getATravelTime(MovementType movementType, int  vehicleSpeed, MAP const* o
 // Reachability
 // ============================================================
 
+/*
+Whether a unit of the player faction can get from org to dst at all: by the terrain, the transports and the airbases.
+Unfriendly units do not make a place unreachable: they price the way to it (getRouteTravelTime).
+*/
 bool isUnitDestinationReachable(int  unitId, MAP const* org, MAP const* dst)
 {
 	UNIT *unit = getUnit(unitId);
@@ -2963,30 +3039,27 @@ bool isUnitDestinationReachable(int  unitId, MAP const* org, MAP const* dst)
 	if (speed <= 0)
 		return false;
 	
-	bool reachable = false;
-	
 	switch (chassisId)
 	{
 	case CHS_GRAVSHIP:
-		reachable = true;
-		break;
+		return true;
 	case CHS_NEEDLEJET:
 	case CHS_COPTER:
 	case CHS_MISSILE:
-		reachable = isSameAirCluster(chassisId, speed, org, dst);
-		break;
-	case CHS_FOIL:
-	case CHS_CRUISER:
-		reachable = isSameSeaCluster(org, dst);
-		break;
-	case CHS_INFANTRY:
-	case CHS_SPEEDER:
-	case CHS_HOVERTANK:
-		reachable = isSameLandTransportedCluster(org, dst);
-		break;
+		return isSameAirCluster(chassisId, speed, org, dst);
 	}
 	
-	return reachable;
+	// a surface unit comes to dst or next to it
+	
+	bool seaUnit = unit->triad() == TRIAD_SEA;
+	
+	for (MAP const *approachTile : getApproachTiles(aiFactionId, unitId, dst))
+	{
+		if (seaUnit ? isSameSeaCluster(org, approachTile) : isSameLandTransportedCluster(org, approachTile))
+			return true;
+	}
+	
+	return false;
 	
 }
 
@@ -3134,7 +3207,7 @@ int getAirCluster(int  chassisId, int  unitSpeed, MAP const* tile)
 	assert(isOnMap(tile));
 
 	int tileIndex = tile - *MapTiles;
-	robin_hood::unordered_flat_map<int, robin_hood::unordered_flat_map<int, std::vector<int>>> const &airClusters = factionMovementInfos.at(aiFactionId).airClusters;
+	robin_hood::unordered_flat_map<int, robin_hood::unordered_flat_map<int, std::vector<int>>> const &airClusters = getRouteMap(aiFactionId).airClusters;
 
 	if (airClusters.find(chassisId) == airClusters.end() || airClusters.at(chassisId).find(unitSpeed) == airClusters.at(chassisId).end())
 	{
@@ -3200,7 +3273,7 @@ int getSeaCluster(MAP const* tile)
 	assert(isOnMap(tile));
 	
 	int tileIndex = tile - *MapTiles;
-	return aiFactionMovementInfo.seaClusters.at(tileIndex);
+	return aiFactionMovementInfo.routeMap.seaClusters.at(tileIndex);
 	
 }
 
@@ -3381,7 +3454,7 @@ int getLandTransportedCluster(MAP const* tile)
 	assert(isOnMap(tile));
 	
 	int tileIndex = tile - *MapTiles;
-	return aiFactionMovementInfo.landTransportedClusters.at(tileIndex);
+	return aiFactionMovementInfo.routeMap.landTransportedClusters.at(tileIndex);
 	
 }
 
@@ -3450,48 +3523,6 @@ bool isArtilleryAttackableFromLandTransportedCluster(MAP const* origin, MAP cons
 bool isVehicleArtilleryAttackableFromLandTransportedCluster(int  vehicleId, MAP const* target)
 {
 	return isArtilleryAttackableFromLandTransportedCluster(getVehicleMapTile(vehicleId), target);
-}
-
-int getSeaCombatCluster(MAP const* tile)
-{
-	assert(isOnMap(tile));
-	
-	int tileIndex = tile - *MapTiles;
-	return factionMovementInfos.at(aiFactionId).seaCombatClusters.at(tileIndex);
-	
-}
-
-bool isSameSeaCombatCluster(MAP const* tile1, MAP const* tile2)
-{
-	assert(isOnMap(tile1));
-	assert(isOnMap(tile2));
-	
-	int tile1SeaCluster = getSeaCombatCluster(tile1);
-	int tile2SeaCluster = getSeaCombatCluster(tile2);
-	
-	return tile1SeaCluster != -1 && tile2SeaCluster != -1 && tile1SeaCluster == tile2SeaCluster;
-	
-}
-
-int getLandCombatCluster(MAP const* tile)
-{
-	assert(isOnMap(tile));
-	
-	int tileIndex = tile - *MapTiles;
-	return factionMovementInfos.at(aiFactionId).landCombatClusters.at(tileIndex);
-	
-}
-
-bool isSameLandCombatCluster(MAP const* tile1, MAP const* tile2)
-{
-	assert(isOnMap(tile1));
-	assert(isOnMap(tile2));
-	
-	int tile1LandCluster = getLandCombatCluster(tile1);
-	int tile2LandCluster = getLandCombatCluster(tile2);
-	
-	return tile1LandCluster != -1 && tile2LandCluster != -1 && tile1LandCluster == tile2LandCluster;
-	
 }
 
 /**
@@ -3582,7 +3613,7 @@ int getEnemyAirCluster(int  factionId, int  chassisId, int  speed, MAP const *ti
 	
 	int tileIndex = tile - *MapTiles;
 	
-	robin_hood::unordered_flat_map<int, robin_hood::unordered_flat_map<int, std::vector<int>>> &airClusters = factionMovementInfos.at(factionId).airClusters;
+	robin_hood::unordered_flat_map<int, robin_hood::unordered_flat_map<int, std::vector<int>>> &airClusters = getRouteMap(factionId).airClusters;
 	
 	// compute on demand
 	
@@ -3630,28 +3661,28 @@ bool isSameEnemyAirCluster(int vehicleId, MAP const *tile2)
 	
 }
 
-int getEnemySeaCombatCluster(int factionId, MAP const *tile)
+int getEnemySeaCluster(int factionId, MAP const *tile)
 {
 	assert(isOnMap(tile));
 	
 	int tileIndex = tile - *MapTiles;
-	return factionMovementInfos.at(factionId).seaCombatClusters.at(tileIndex);
+	return getRouteMap(factionId).seaClusters.at(tileIndex);
 	
 }
 
-bool isSameEnemySeaCombatCluster(int factionId, MAP const *tile1, MAP const *tile2)
+bool isSameEnemySeaCluster(int factionId, MAP const *tile1, MAP const *tile2)
 {
 	assert(isOnMap(tile1));
 	assert(isOnMap(tile2));
 	
-	int tile1SeaCluster = getEnemySeaCombatCluster(factionId, tile1);
-	int tile2SeaCluster = getEnemySeaCombatCluster(factionId, tile2);
+	int tile1SeaCluster = getEnemySeaCluster(factionId, tile1);
+	int tile2SeaCluster = getEnemySeaCluster(factionId, tile2);
 	
 	return tile1SeaCluster != -1 && tile2SeaCluster != -1 && tile1SeaCluster == tile2SeaCluster;
 	
 }
 
-bool isSameEnemySeaCombatCluster(int vehicleId, MAP const *tile2)
+bool isSameEnemySeaCluster(int vehicleId, MAP const *tile2)
 {
 	assert(vehicleId >= 0 && vehicleId < *VehCount);
 	assert(isOnMap(tile2));
@@ -3660,32 +3691,32 @@ bool isSameEnemySeaCombatCluster(int vehicleId, MAP const *tile2)
 	int factionId = vehicle.faction_id;
 	MAP *vehicleTile = getVehicleMapTile(vehicleId);
 	
-	return isSameEnemySeaCombatCluster(factionId, vehicleTile, tile2);
+	return isSameEnemySeaCluster(factionId, vehicleTile, tile2);
 	
 }
 
-int getEnemyLandCombatCluster(int factionId, MAP const *tile)
+int getEnemyLandTransportedCluster(int factionId, MAP const *tile)
 {
 	assert(isOnMap(tile));
 	
 	int tileIndex = tile - *MapTiles;
-	return factionMovementInfos.at(factionId).landCombatClusters.at(tileIndex);
+	return getRouteMap(factionId).landTransportedClusters.at(tileIndex);
 	
 }
 
-bool isSameEnemyLandCombatCluster(int factionId, MAP const *tile1, MAP const *tile2)
+bool isSameEnemyLandTransportedCluster(int factionId, MAP const *tile1, MAP const *tile2)
 {
 	assert(isOnMap(tile1));
 	assert(isOnMap(tile2));
 	
-	int tile1LandCluster = getEnemyLandCombatCluster(factionId, tile1);
-	int tile2LandCluster = getEnemyLandCombatCluster(factionId, tile2);
+	int tile1LandCluster = getEnemyLandTransportedCluster(factionId, tile1);
+	int tile2LandCluster = getEnemyLandTransportedCluster(factionId, tile2);
 	
 	return tile1LandCluster != -1 && tile2LandCluster != -1 && tile1LandCluster == tile2LandCluster;
 	
 }
 
-bool isSameEnemyLandCombatCluster(int vehicleId, MAP const *tile2)
+bool isSameEnemyLandTransportedCluster(int vehicleId, MAP const *tile2)
 {
 	assert(vehicleId >= 0 && vehicleId < *VehCount);
 	assert(isOnMap(tile2));
@@ -3694,7 +3725,7 @@ bool isSameEnemyLandCombatCluster(int vehicleId, MAP const *tile2)
 	int factionId = vehicle.faction_id;
 	MAP *vehicleTile = getVehicleMapTile(vehicleId);
 	
-	return isSameEnemyLandCombatCluster(factionId, vehicleTile, tile2);
+	return isSameEnemyLandTransportedCluster(factionId, vehicleTile, tile2);
 	
 }
 

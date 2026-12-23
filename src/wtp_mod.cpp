@@ -1434,7 +1434,7 @@ int __cdecl wtp_mod_battle_fight_2(int veh_id_atk, int offset, int tx, int ty, i
 	if (attackerVehicle->faction_id == *CurrentPlayerFaction)
 	{
 		debug("\tattackerVehicle->faction_id == *CurrentPlayerFaction\n");
-		int defenderVehicleId = veh_at(tx, ty);
+		int defenderVehicleId = stack_attack_target(veh_at(tx, ty), attackerVehicle->faction_id);
 		
 		if (defenderVehicleId >= 0)
 		{

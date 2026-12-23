@@ -16,6 +16,12 @@ std::vector<int> crawlerIds;
 std::vector<TileConvoyInfo> tileConvoyInfos;
 std::array<std::array<TileConvoyInfo, 21>, MaxBaseNum> baseTileConvoyInfos;
 
+// the base can take a crawler: crawlers need no support, or the base has the minerals to support one
+static bool isBaseSupportingCrawler(int baseId)
+{
+	return !isUnitRequiresSupport(BSC_SUPPLY_CRAWLER) || Bases[baseId].mineral_surplus >= 2;
+}
+
 void moveCrawlerStrategy()
 {
 	Profiling::start("moveCrawlerStrategy", "moveStrategy");
@@ -61,17 +67,16 @@ void populateConvoyData()
 	
 	// base resource effects
 	
-	std::array<std::array<double, 3>, MaxBaseNum> baseResourceGains;
+	// zero for the bases that cannot support a crawler
+	std::array<std::array<double, 3>, MaxBaseNum> baseResourceGains{};
 	std::array<int, 3> bestBaseResourceGainBaseId = {-1, -1, -1};
 	std::array<double, 3> bestBaseResourceGain = {0.0, 0.0, 0.0};
 	
 	for (int baseId : aiData.baseIds)
 	{
-		BASE &base = Bases[baseId];
-		
 		// sufficient support
-		
-		if (base.mineral_surplus < 2)
+
+		if (!isBaseSupportingCrawler(baseId))
 			continue;
 		
 		Resource oldBaseIntake2 = getBaseResourceIntake2(baseId);
@@ -314,10 +319,10 @@ void assignCrawlerOrders()
 			
 			if (!tileConvoyInfo.available)
 				continue;
-			
+
 			// sufficient support
-			
-			if (Bases[tileConvoyInfo.baseid].mineral_surplus < 2)
+
+			if (tileConvoyInfo.baseid == -1 || !isBaseSupportingCrawler(tileConvoyInfo.baseid))
 				continue;
 			
 			// matching triad
@@ -340,10 +345,9 @@ void assignCrawlerOrders()
 			
 			// travel time
 			
-			double travelTime = getVehicleApproachTime(vehicleId, tile);
+			double travelTime = getVehicleTravelTime(vehicleId, tile);
 			if (travelTime == INF)
 				continue;
-			travelTime = 0.0;
 			
 			// gain
 			

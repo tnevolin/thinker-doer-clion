@@ -11,6 +11,17 @@ enum ENEMY_MOVE_RETURN_VALUE
 	EM_NEXT = 2,
 };
 
+/*
+What the move routine answers the game about a vehicle.
+The game goes through the vehicles of a faction several times a turn and asks every vehicle that has moves left and is not aboard a transport.
+*/
+// the vehicle is finished for this turn: its moves are spent, so the game does not ask it again
+int finishVehicleTurn(int vehicleId);
+// the vehicle has an order: the game carries it out and asks the vehicle again
+int carryOutVehicleOrder();
+// nothing to do for the vehicle on this visit: it keeps its moves and the game asks it again later in the turn
+int leaveVehicleForNow();
+
 struct SeaTransit
 {
 	bool valid = false;
@@ -41,10 +52,9 @@ MAP *getNearestFriendlyBase(int vehicleId);
 MAP *getNearestMonolith(int x, int y, int triad);
 Transfer getOptimalPickupTransfer(MAP  *org, MAP  *dst);
 Transfer getOptimalDropoffTransfer(MAP  *org, MAP  *dst, int passengerVehicleId, int transportVehicleId);
-void setSafeMoveTo(int vehicleId, MAP const *destination);
+Transfer getOptimalDropoffTransferForSpeed(MAP  *org, MAP  *dst, int passengerVehicleId, int transportSpeed);
 MapDoubleValue findClosestMonolith(int vehicleId, int maxSearchRange, bool avoidWarzone);
 MAP *getSafeLocation(int vehicleId, bool hostile);
 int setMoveTo(int vehicleId, MAP const *destination);
-int setMoveTo(int vehicleId,  std::vector<MAP *> waypoints);
 void aiEnemyMoveVehicles();
 
