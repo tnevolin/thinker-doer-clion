@@ -1,3 +1,7 @@
+# Version 436
+
+* Temporary fix to increase assault combat unit production since their movement is delegated to Thinker after merge. 
+
 # Version 435
 
 * [Bug] Population boom never triggered. Fixed.
