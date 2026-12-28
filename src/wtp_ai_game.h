@@ -19,9 +19,13 @@ constexpr int MAX_SAFE_LOCATION_SEARCH_RANGE = 6;
 // estimated average land colony travel time
 constexpr double AVERAGE_LAND_COLONY_TRAVEL_TIME = 10.0;
 
-// project value multiplier comparing to mineral cost
+// strategic base value: income gain of the base itself and of each citizen
+constexpr double BASE_VALUE_CONSTANT = 4.0;
+constexpr double BASE_VALUE_CITIZEN = 3.0;
+// project value multiplier comparing to mineral cost: a lost facility can be rebuilt, a lost project cannot
+constexpr double PROJECT_VALUE_MULTIPLIER = 2.0;
+// captured base value comparing to own base value
 constexpr double BASE_CAPTURE_GAIN_COEFFICIENT = 0.75;
-constexpr double PROJECT_VALUE_MULTIPLIER = 1.0;
 
 // base defense weight for remote vehicles
 constexpr double BASE_DEFENSE_RANGE_AIR		= 10.0;
@@ -308,8 +312,9 @@ the plan counts the assigned defenders wherever they are (movement: whether to s
 the present defense counts the assigned defenders standing at the location (readiness),
 the production counts the assigned defenders that arrive within PRODUCTION_ARRIVAL_TIME.
 Two marks:
-the required mark is the shaped threat, ai_base_threat_multiplier * N + ai_base_threat_margin * N^ai_base_threat_exponent of the expected attacker count N: the present defense is kept up to it (pinned and temporary defenders, hurry),
-the reserved mark is the required mark times (1 + ai_base_defense_reserve): the plan and the production fill the location up to it; the reserve is the ready supply that refills a location losing defenders.
+the threat is shaped, ai_base_threat_multiplier * N + ai_base_threat_margin * N^ai_base_threat_exponent of the expected attacker count N, and the marks are the ends of the tolerance band around it,
+the low mark is the threat times (1 - ai_base_defense_band): a location above it is solid, nothing is done about its defense; the present defense, the hurry and the production are checked against it,
+the high mark is the threat times (1 + ai_base_defense_band): a location below the low mark is filled up to it, and the defenders above it are free.
 Combat flow: artillery duels, bombardment, melee.
 */
 struct DefendData
@@ -526,8 +531,8 @@ struct BaseInfo
 	bool port;
 	int enemyAirbaseDistance;
 	
-	// economical data
-	double gain;
+	// strategic value: what keeping or losing the base is worth
+	double value;
 	
 	// police data	
 	BasePoliceData policeData;
@@ -609,7 +614,7 @@ struct FactionInfo
 	
 	// economical data
 	
-	double averageBaseGain;
+	double averageBaseValue;
 	double stolenTechnologyGain;
 
 	// terraforming data
@@ -779,8 +784,12 @@ struct AttackTarget
 	// what the attackers share: the destroy gain plus the capture gain scaled by the attack priority of a base
 	double getCombatValue() const;
 	double getGain() const;
-	// the defenders the attackers are to destroy, with the margin for the randomness of the combat
+	// the defenders the attackers are to destroy
 	double getRequiredDamage() const;
+	// one more attacker to capture the base once its defenders are destroyed; 0 for a field stack and an empty base
+	double getCaptureSlots() const;
+	// the part of the base value one attacker gets: the attackers of all defenders and the capturer share it equally
+	double getBaseShare() const;
 	// the part of it bombardment may cover: bombardment does not destroy
 	double getBombardmentDamage() const;
 	// the unit can attack the defenders; false if there are none
@@ -838,6 +847,8 @@ struct PodRequest
 {
 	MAP const *tile;
 	double gain;
+	// the time the closest rival needs to get to the pod
+	double rivalTravelTime;
 };
 
 // attack target whose value is not covered by the vehicles assigned to it
@@ -1064,6 +1075,8 @@ struct Data
 	robin_hood::unordered_flat_map<int, TaskHeap> tasks;
 	// pad_0 of the vehicles that were given a task this turn, including the ones that completed it
 	robin_hood::unordered_flat_set<int> taskedVehiclePad0s;
+	// the final targets chosen this turn, by pad_0; they are stored in the vehicles once all are chosen: until then the vehicles keep those of the last turn
+	robin_hood::unordered_flat_map<int, MAP const *> vehicleTargets;
 	Production production;
 	int netIncome;
 	int grossIncome;
@@ -1145,6 +1158,12 @@ double getBaseThreatTravelTimeCoefficient(double travelTime);
 double getBaseThreatApproachCoefficient(double approachTime);
 // the discount of a defender value by its travel time to the location it protects, shared by the movement and the production
 double getDefenseTravelTimeCoefficient(double travelTime);
+// the chance that a trip of this length is carried through, applies to all trips
+double getTravelRiskCoefficient(double travelTime);
+// the race against the vehicles of other factions for the pods or for the base sites
+std::vector<int> getRivalVehicleIds(bool baseSite);
+double getRivalTravelTime(std::vector<int> const &rivalVehicleIds, MAP const *tile);
+bool isRaceLost(double travelTime, double rivalTravelTime);
 double getStatisticalBaseSize(double age);
 double getBaseEstimatedSize(double currentSize, double currentAge, double futureAge);
 double getBaseStatisticalWorkerCount(double age);
@@ -1210,7 +1229,6 @@ double getBaseImprovementGain(int baseId, Resource const &oldBaseIntake2, Resour
 COMBAT_TYPE getWeaponType(int vehicleId);
 COMBAT_TYPE getArmorType(int vehicleId);
 CombatStrength getMeleeAttackCombatStrength(int vehicleId);
-void assignVehiclesToTransports();
 bool isUnitCanMeleeAttack(int factionId, int unitId, MAP const *position, MAP const *target);
 bool isVehicleCanMeleeAttack(int vehicleId, MAP const *position, MAP const *target);
 bool isUnitCanArtilleryAttack(int unitId, MAP const *position);

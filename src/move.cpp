@@ -2585,7 +2585,13 @@ int trans_move(const int id) {
             return escape_move(id);
         }
     }
+    // [WTP]
+    // WTP plans its own overseas attacks: Thinker's invasion does not load WTP units
+    /*
     if (at_base && mapnodes.count({veh->x, veh->y, NODE_NAVAL_START})) {
+    */
+    if (at_base && !isWtpEnabledFaction(veh->faction_id) && mapnodes.count({veh->x, veh->y, NODE_NAVAL_START})) {
+    //
         for (int i = 0, cnt = *VehCount; i < cnt; ++i) {
             if (cargo >= capacity) {
                 break;

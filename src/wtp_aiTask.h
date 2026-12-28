@@ -51,6 +51,15 @@ struct Task
 	bool remote = false;
 	// planning: the transit translates the task after the selection into the movement, boarding or unboarding the vehicle actually does
 	bool transit = false;
+	// planning: where the vehicle goes over several turns, remembered for the next turn; nullptr if there is nothing to remember
+	MAP const *target = nullptr;
+	// an attack in a planned strike: it is made whatever defender it meets
+	// any other attack is made only if it pays against the defender it meets: the value of one kill, the destruction gain of the attacker, the hasty weakening
+	bool planned = false;
+	double killValue = 0.0;
+	double ownValue = 0.0;
+	double effectCoefficient = 1.0;
+	double retaliationLoss = 0.0;
 
 	Task(int _vehicleId, TaskType _type, MAP const *_destination, MAP const *_attackTarget, int _parameter);
 	Task(int _vehicleId, TaskType _type, MAP const *_destination, MAP const *_attackTarget);
@@ -92,6 +101,7 @@ struct Task
 	int executeAlert(int vehicleId);
 	int executeMove(int vehicleId);
 	int executeArtifactContribute(int vehicleId);
+	bool isAttackPaying(int vehicleId, int defenderVehicleId, bool artillery) const;
 	int executeAttack(int vehicleId);
 	int executeLongRangeFire(int vehicleId);
 	int executeConvoy(int vehicleId);

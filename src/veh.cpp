@@ -1,6 +1,7 @@
 
 #include "veh.h"
 #include "wtp_mod.h"
+#include "wtp_ai_game.h"
 
 
 int __cdecl can_arty(int unit_id, bool allow_sea_arty) {
@@ -327,6 +328,20 @@ int __cdecl stack_fix(int veh_id) {
     return veh_top(veh_id);
 }
 
+// [WTP]
+// The unit is carried by another vehicle of the same tile.
+static bool is_aboard_other(int veh_id, int trans_veh_id) {
+    const VEH* veh = &Vehs[veh_id];
+    const int other_id = veh->waypoint_x[0];
+    if (veh->order != ORDER_SENTRY_BOARD || other_id < 0 || other_id >= *VehCount || other_id == trans_veh_id) {
+        return false;
+    }
+    const VEH* other = &Vehs[other_id];
+    return other->faction_id == veh->faction_id && other->x == veh->x && other->y == veh->y
+        && (veh_cargo(other_id) > 0 || has_abil(other->unit_id, ABL_CARRIER));
+}
+//
+
 int __cdecl stack_veh(int veh_id, int flag) {
     if (veh_id < 0) {
         return flag != 0 ? veh_id : 0;
@@ -343,6 +358,7 @@ int __cdecl stack_veh(int veh_id, int flag) {
         stack_fix(veh_id);
     }
     MAP* const veh_sq = mapsq(veh->x, veh->y);
+    const bool wtp_transport = isWtpEnabledFaction(faction_id); // [WTP]
     if (flag) {
         if (flag > 1) {
             if (veh_sq && veh_sq->base_who() >= 0) {
@@ -352,6 +368,12 @@ int __cdecl stack_veh(int veh_id, int flag) {
         stack_sort(veh_id);
     } else {
         for (int i = veh_top(veh_id); i >= 0; i = Vehs[i].next_veh_id_stack) {
+            // [WTP]
+            // passengers of another WTP transport stay aboard it
+            if (wtp_transport && is_aboard_other(i, veh_id)) {
+                continue;
+            }
+            //
             Vehs[i].state &= ~VSTATE_IN_TRANSPORT;
         }
     }
@@ -380,7 +402,13 @@ int __cdecl stack_veh(int veh_id, int flag) {
             }
         }
     };
+    // [WTP]
+    // the second pass picks up units not aboard the transport: WTP transport takes only its own passengers
+    /*
     int max_iter = (flag <= 1) ? 2 : 1;
+    */
+    int max_iter = (flag <= 1 && !wtp_transport) ? 2 : 1;
+    //
     for (int iter = 0; iter < max_iter; ++iter) {
         int cur = (flag ? veh_id : veh_top(veh_id));
         int next = cur;
@@ -1601,6 +1629,12 @@ GOODY_START:
                         int spawn_id = veh_init(BSC_ALIEN_ARTIFACT, faction_id, x, y);
                         if (spawn_id >= 0) {
                             veh_skip(spawn_id);
+                            // [WTP]
+                            // the artifact found at sea is aboard the transport
+                            if (is_sea && isWtpEnabledFaction(faction_id)) {
+                                board(spawn_id);
+                            }
+                            //
                             draw_tile(x, y, 2);
                             if (is_player) {
                                 NetMsg_pop(NetMsg, "GOODYARTIFACT", -5000, 0, "art_dis_sm.pcx");
@@ -1725,6 +1759,12 @@ GOODY_START:
             Vehs[alt_veh_id].morale = (alt_unit_id == BSC_BATTLE_OGRE_MK2 ? 4 : (alt_unit_id == BSC_BATTLE_OGRE_MK3 ? 6 : 2));
             if (is_sea && Units[alt_unit_id].triad() == TRIAD_LAND) {
                 sleep(alt_veh_id);
+                // [WTP]
+                // the unit found at sea is aboard the transport
+                if (isWtpEnabledFaction(faction_id)) {
+                    board(alt_veh_id);
+                }
+                //
             }
             if (is_player) {
                 parse_says(0, &Units[alt_unit_id].name[0], -1, -1);

@@ -9,6 +9,7 @@
 #include "wtp_aiRoute.h"
 #include "wtp_aiHurry.h"
 #include "wtp_aiMove.h"
+#include "wtp_aiMoveCombat.h"
 #include "wtp_aiProduction.h"
 #include "wtp_autoplay.h"
 
@@ -70,19 +71,12 @@ void __cdecl wtp_mod_enemy_turn(int factionId)
 	
 	if (isWtpEnabledFaction(factionId))
 	{
-		// assign vehicles to transports
-
-		assignVehiclesToTransports();
-
 		// vanilla fix for transpoft pickup
 
 		fixUndesiredTransportPickup();
 
 		// disband surplus empty transports before production/movement planning runs, so both
-		// see the already-culled fleet rather than pruning it after the fact. Runs after the
-		// two calls above since they can correct a passenger being physically aboard a
-		// transport without yet being formally marked as such, which would otherwise make
-		// getTransportUsedCapacity() misreport the transport as empty.
+		// see the already-culled fleet rather than pruning it after the fact.
 
 		disbandExcessEmptyTransports();
 
@@ -144,6 +138,30 @@ void __cdecl wtp_mod_enemy_turn(int factionId)
 		
 		disbandUnneededVehicles();
 		
+		// journal the predicted retaliation where the combat vehicles end the turn
+		// the vehicles destroyed this turn shifted the vehicle ids: the identity map is rebuilt first
+		// after the disbanding: a vehicle missing next turn was destroyed
+
+		if (autoplay_journal_wanted())
+		{
+			populateVehiclePad0Map();
+
+			robin_hood::unordered_flat_map<int, MAP const *> vehicleTiles = getCombatVehicleTiles(factionId);
+			RetaliationField retaliationField;
+			retaliationField.build(factionId, vehicleTiles, {});
+
+			RetaliationField noGarrisonField = retaliationField;
+			noGarrisonField.countGarrisons = false;
+			RetaliationField noBombardmentField = retaliationField;
+			noBombardmentField.countBombardments = false;
+
+			for (auto const &[vehicleId, tile] : vehicleTiles)
+			{
+				autoplay_journal_retaliation(vehicleId, retaliationField.getLossProbability(vehicleId, tile), !isRetaliationExposed(factionId, tile), getVehicleRelativeHealth(vehicleId), noGarrisonField.getLossProbability(vehicleId, tile), noBombardmentField.getLossProbability(vehicleId, tile));
+			}
+
+		}
+
 	}
 	
 }
@@ -1664,25 +1682,25 @@ void populateBaseInfos()
 			baseInfo.moraleMultipliers.at(extendedTriad) = getMoraleMultiplier(getBaseMoraleModifier(baseId, static_cast<ExtendedTriad>(extendedTriad)));
 		}
 
-		// gain
+		// strategic value
 		
-		baseInfo.gain = getBaseGain(baseId);
+		baseInfo.value = getBaseValue(baseId);
 		
-		debug("\t%-25s gain=%5.2f\n", base->name, baseInfo.gain);
+		debug("\t%-25s value=%5.2f\n", base->name, baseInfo.value);
 		
 	}
 	
-	// populate faction average base gain
+	// populate faction average base value
 	
-	SummaryStatistics baseGainSummary;
+	SummaryStatistics baseValueSummary;
 	
 	for (int factionId = 1; factionId < MaxPlayerNum; factionId++)
 	{
 		FactionInfo &factionInfo = aiData.factionInfos.at(factionId);
 		
-		debug("averageBaseGain - %s\n", MFactions[factionId].noun_faction);
+		debug("averageBaseValue - %s\n", MFactions[factionId].noun_faction);
 		
-		baseGainSummary.clear();
+		baseValueSummary.clear();
 		for (int baseId = 0; baseId < *BaseCount; baseId++)
 		{
 			BASE *base = getBase(baseId);
@@ -1693,16 +1711,16 @@ void populateBaseInfos()
 			if (base->faction_id != factionId)
 				continue;
 			
-			debug("\t%-25s gain=%7.2f\n", base->name, baseInfo.gain);
+			debug("\t%-25s value=%7.2f\n", base->name, baseInfo.value);
 			
 			// accumulate
 			
-			baseGainSummary.add(baseInfo.gain);
+			baseValueSummary.add(baseInfo.value);
 			
 		}
 		
-		factionInfo.averageBaseGain = baseGainSummary.mean();
-		debug("\t%-25s gain=%7.2f\n", "--- average ---", factionInfo.averageBaseGain);
+		factionInfo.averageBaseValue = baseValueSummary.mean();
+		debug("\t%-25s value=%7.2f\n", "--- average ---", factionInfo.averageBaseValue);
 		
 	}
 	
@@ -1792,7 +1810,7 @@ void populateBunkerInfos()
 
 	// bunker gain
 
-	SummaryStatistics baseGainSummary;
+	SummaryStatistics baseValueSummary;
 
 	for (robin_hood::pair<MAP const*, BunkerInfo> &bunkerInfoEntry : aiData.bunkerInfos)
 	{
@@ -1803,7 +1821,7 @@ void populateBunkerInfos()
 
 		if (bunkerInfo.playerTerritory)
 		{
-			baseGainSummary.clear();
+			baseValueSummary.clear();
 
 			for (int baseId = 0; baseId < *BaseCount; baseId++)
 			{
@@ -1820,18 +1838,18 @@ void populateBunkerInfos()
 				if (getRange(bunkerX, bunkerY, base.x, base.y) > 4)
 					continue;
 
-				// gain
+				// value
 
-				baseGainSummary.add(baseInfo.gain);
+				baseValueSummary.add(baseInfo.value);
 
 			}
 
-			bunkerInfo.gain = baseGainSummary.mean();
+			bunkerInfo.gain = baseValueSummary.mean();
 
 		}
 		else
 		{
-			baseGainSummary.clear();
+			baseValueSummary.clear();
 
 			for (int baseId = 0; baseId < *BaseCount; baseId++)
 			{
@@ -1848,13 +1866,13 @@ void populateBunkerInfos()
 				if (getRange(bunkerX, bunkerY, base.x, base.y) > 4)
 					continue;
 
-				// gain
+				// value
 
-				baseGainSummary.add(baseInfo.gain);
+				baseValueSummary.add(baseInfo.value);
 
 			}
 
-			bunkerInfo.gain = baseGainSummary.mean();
+			bunkerInfo.gain = baseValueSummary.mean();
 
 		}
 
@@ -3196,25 +3214,7 @@ void populateEnemyBaseCaptureGains()
 		
 		// captureGain
 
-		double baseRegularGain = BASE_CAPTURE_GAIN_COEFFICIENT * baseInfo.gain;
-
-		double baseProjectGain = 0.0;
-
-		for (int projectFacilityId : getBaseProjects(baseId))
-		{
-			CFacility *projectFacility = getFacility(projectFacilityId);
-
-			double projectMineralCost = Rules->mineral_cost_multi * projectFacility->cost;
-			double projectValue = PROJECT_VALUE_MULTIPLIER * projectMineralCost;
-			double projectGain = getGainBonus(projectValue);
-
-			baseProjectGain += projectGain;
-
-		}
-
-		double baseGain = baseRegularGain + baseProjectGain;
-
-		baseInfo.captureGain = baseGain;
+		baseInfo.captureGain = BASE_CAPTURE_GAIN_COEFFICIENT * baseInfo.value;
 
 	}
 	
@@ -3718,7 +3718,12 @@ void evaluateAttackTargets()
 					
 					effect /= foeVehicleStrengthMultiplier;
 					
-					// accumulate values
+					// bombardment does not wear the vehicle down below its limit
+					
+					double minHealth = 1.0 - getMaxBombardmentDamage(static_cast<Triad>(foeVehicle->triad()), enemyStackTile);
+					effect = std::min(effect, std::max(0.0, getVehicleRelativeHealth(foeVehicleId) - minHealth));
+					
+					// accumulate values: the health removed from the whole stack by one bombardment, in vehicles
 					
 					totalEffect += effect;
 					
@@ -3984,7 +3989,7 @@ void evaluateDefendLocations()
 		MAP *tile = getBaseMapTile(baseId);
 		BaseInfo &baseInfo = aiData.getBaseInfo(baseId);
 
-		aiData.defendLocations.emplace(std::piecewise_construct, std::forward_as_tuple(tile), std::forward_as_tuple(tile, baseInfo.gain));
+		aiData.defendLocations.emplace(std::piecewise_construct, std::forward_as_tuple(tile), std::forward_as_tuple(tile, baseInfo.value));
 
 	}
 	
@@ -4272,7 +4277,7 @@ void evaluateDefendLocations()
 	addAlienFloorThreats(fungalPopWormCounts);
 
 	// threat shape: the expected attacker count N of a location becomes multiplier * N + margin * N^exponent, every attacker in proportion, so the attacker mix is kept
-	// the threat evaluation overstates the mean of the attacks that really come: the multiplier is the mean correction and the required mark (ai_base_threat_multiplier)
+	// the threat evaluation overstates the mean of the attacks that really come: the multiplier is the mean correction (ai_base_threat_multiplier)
 	// the attacks scatter around their mean: the margin with the exponent 0.5 is a Poisson allowance in standard deviations, relatively large for a small threat
 
 	for (auto &[tile, defendData] : aiData.defendLocations)

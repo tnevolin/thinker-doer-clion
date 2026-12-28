@@ -199,6 +199,8 @@ void analyzeBasePlacementSites()
 	
 	// populate buildSites
 	
+	std::vector<int> rivalVehicleIds = getRivalVehicleIds(true);
+	
 	for (MAP *tile = *MapTiles; tile < *MapTiles + *MapAreaTiles; tile++)
 	{
 		TileExpansionInfo &tileExpansionInfo = getTileExpansionInfo(tile);
@@ -211,6 +213,7 @@ void analyzeBasePlacementSites()
 		// add to buildSites
 		
 		buildSites.push_back(tile);
+		tileExpansionInfo.rivalTravelTime = getRivalTravelTime(rivalVehicleIds, tile);
 		
 		// base gain
 		
@@ -308,43 +311,6 @@ void analyzeBasePlacementSites()
 		
 		debug("\t%s %-32s\n", getLocationString({vehicle.x, vehicle.y}), Units[vehicle.unit_id].name);
 		
-		// travel time multiplier increases in vicinity of enemy colonies
-		
-		int enemyColonyRange = INT_MAX;
-		for (int enemyVehicleId = 0; enemyVehicleId < *VehCount; enemyVehicleId++)
-		{
-			VEH &enemyVehicle = Vehs[enemyVehicleId];
-			int enemyVehicleTriad = enemyVehicle.triad();
-			
-			// other faction
-			
-			if (enemyVehicle.faction_id == aiFactionId)
-				continue;
-			
-			// colony
-			
-			if (!isColonyVehicle(enemyVehicleId))
-				continue;
-			
-			// targets same realm
-			
-			if ((triad == TRIAD_SEA && enemyVehicleTriad == TRIAD_LAND) || (triad == TRIAD_LAND && enemyVehicleTriad == TRIAD_SEA))
-				continue;
-			
-			// update range
-			
-			int range = map_range(vehicle.x, vehicle.y, enemyVehicle.x, enemyVehicle.y);
-			enemyColonyRange = std::min(enemyColonyRange, range);
-			
-			
-		}
-		
-		double expantionTravelTimeScale = conf.ai_expansion_travel_time_scale;
-		if (enemyColonyRange <= 10)
-		{
-			expantionTravelTimeScale /= 1.0 + 2.0 * (1.0 - static_cast<double>(enemyColonyRange) / 10.0);
-		}
-		
 		// find best buildSite
 		
 		MAP *bestBuildSite = nullptr;
@@ -394,11 +360,27 @@ void analyzeBasePlacementSites()
 			double travelTime = getVehicleTravelTime(vehicleId, tile);
 			if (travelTime == INF)
 				continue;
-			double travelTimeCoefficient = getExponentialCoefficient(expantionTravelTimeScale, travelTime);
+			
+			// a rival gets there first
+			
+			if (isRaceLost(travelTime, tileExpansionInfo.rivalTravelTime))
+				continue;
+			
+			double travelTimeCoefficient = getExponentialCoefficient(conf.ai_expansion_travel_time_scale, travelTime) * getTravelRiskCoefficient(travelTime);
 			
 			// get combined score
 			
-			double buildSiteScore = travelTimeCoefficient * tileExpansionInfo.buildSiteScore;
+			// a negative score is divided: a longer way makes a poor site worse, too
+			
+			double buildSiteScore = tileExpansionInfo.buildSiteScore >= 0.0 ? tileExpansionInfo.buildSiteScore * travelTimeCoefficient : tileExpansionInfo.buildSiteScore / travelTimeCoefficient;
+			
+			// stickiness: the site the colony is already going to is kept unless another one is meaningfully better
+			
+			if (getVehicleTarget(vehicleId) == tile)
+			{
+				double marginCoefficient = 1.0 + conf.ai_committedTargetGainMargin;
+				buildSiteScore = buildSiteScore >= 0.0 ? buildSiteScore * marginCoefficient : buildSiteScore / marginCoefficient;
+			}
 			
 			if constexpr (TRACE)
 			{
@@ -407,16 +389,12 @@ void analyzeBasePlacementSites()
 					"\t\t%s"
 					" buildSiteScore=%5.2f"
 					" tileExpansionInfo.buildSiteScore=%5.2f"
-					" enemyColonyRange=%2d"
-					" expantionTravelTimeScale=%5.2f"
 					" travelTime=%7.2f"
 					" travelTimeCoefficient=%5.2f"
 					"\n"
 					, getLocationString(tile)
 					, buildSiteScore
 					, tileExpansionInfo.buildSiteScore
-					, enemyColonyRange
-					, expantionTravelTimeScale
 					, travelTime
 					, travelTimeCoefficient
 				);

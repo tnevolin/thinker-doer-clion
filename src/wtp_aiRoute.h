@@ -6,16 +6,16 @@
 #include "engine.h"
 #include "wtp_ai_game.h"
 
-constexpr int MIN_LANDMARK_DISTANCE = 30;
-// small clusters keep landmarks closer than MIN_LANDMARK_DISTANCE, down to this distance (both scaled by the map width)
-constexpr int MIN_CLUSTER_LANDMARK_DISTANCE = 10;
+// the landmarks of every cluster: sea, land and land with transports, whatever the map size
+constexpr int LANDMARK_COUNT = 8;
+// the true travel time over the landmark one on average for land units with transports, by a simulation on real maps:
+// their landmarks are shared by all landmasses and the seas between them; for the sea and for the land alone the error is a few percent
+constexpr double TRANSPORTED_LANDMARK_COEFFICIENT = 1.25;
 // persistent route data is rebuilt when nothing has triggered a rebuild for this many turns
 // safety net for changes that are not tracked directly (roads, forests, fungus, borders)
 constexpr double A_DISTANCE_TRESHOLD = 10.0;
 
 const double RANGED_AIR_TRAVEL_TIME_COEFFICIENT = 1.5;
-// the real wait for a sea transport over the most optimistic one; a higher value discourages oversea transportation
-const double WAIT_TIME_MULTIPLIER = 4.0;
 
 // impediment: what the unfriendly bases and units add to the travel time estimates, see populateImpedimentField
 // standing obstacle (base, unit in a base or bunker, crawler, fungal tower):
@@ -91,7 +91,6 @@ struct FValueComparator
 
 struct SeaLandmarkTileInfo
 {
-	int distance = INT_MAX;
 	double movementCost = INF;
 };
 struct SeaLandmark
@@ -101,7 +100,6 @@ struct SeaLandmark
 };
 struct LandLandmarkTileInfo
 {
-	int distance = INT_MAX;
 	double travelTime = INF;
 	double seaTransportWaitTime = 0.0;
 	double seaMovementCost = 0.0;

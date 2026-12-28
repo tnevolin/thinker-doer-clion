@@ -2142,6 +2142,16 @@ bool isTransportVehicle(VEH *vehicle)
 	return (Units[vehicle->unit_id].weapon_id == WPN_TROOP_TRANSPORT);
 }
 
+/*
+Whether land units ride the vehicle: a transport or a captured Isle of the Deep, which carries units without a transport module.
+Natives are not included: the engine moves their Isles and passengers.
+*/
+bool isPassengerCarrierVehicle(int vehicleId)
+{
+	VEH *vehicle = getVehicle(vehicleId);
+	return isTransportVehicle(vehicleId) || (vehicle->faction_id != 0 && vehicle->triad() == TRIAD_SEA && veh_cargo(vehicleId) > 0);
+}
+
 bool isTransportUnit(int unitId)
 {
 	return (Units[unitId].weapon_id == WPN_TROOP_TRANSPORT);
@@ -3660,7 +3670,7 @@ int getVehicleTransportId(int vehicleId)
 
 		// check transport is actually a transport
 
-		if (!isTransportVehicle(transportId))
+		if (!isPassengerCarrierVehicle(transportId))
 		{
 			unboard(vehicleId);
 			transportId = -1;
@@ -4964,7 +4974,7 @@ void board(int vehicleId, int transportVehicleId)
 
 	// transport should be transport
 
-	if (!isTransportVehicle(transportVehicleId))
+	if (!isPassengerCarrierVehicle(transportVehicleId))
 		return;
 
 	// vehicle and transport should be at the same tile
@@ -5001,9 +5011,9 @@ void board(int vehicleId)
 
 	for (int tileVehicleId : getStackVehicleIds(vehicleId))
 	{
-		// transport
+		// own transport
 
-		if (!isTransportVehicle(tileVehicleId))
+		if (getVehicle(tileVehicleId)->faction_id != vehicle->faction_id || !isPassengerCarrierVehicle(tileVehicleId))
 			continue;
 
 		// available
@@ -5561,7 +5571,6 @@ UNIT *getUnit(int unitId)
 
 VEH *getVehicle(int vehicleId)
 {
-	if (!(vehicleId >= 0 && vehicleId < *VehCount)) { void *tempFrames[24]; USHORT tempCount = RtlCaptureStackBackTrace(0, 24, tempFrames, nullptr); char const *tempBase = reinterpret_cast<char const *>(GetModuleHandleA("thinker.dll")); extern void autoplay_log(const char*, ...); autoplay_log("TEMP getVehicle id=%d count=%d", vehicleId, *VehCount); for (int i = 0; i < tempCount; i++) autoplay_log("TEMP frame %08X", (unsigned)(reinterpret_cast<char const *>(tempFrames[i]) - tempBase + 0x704c0000)); }
 	assert(vehicleId >= 0 && vehicleId < *VehCount);
 	return &(Vehs[vehicleId]);
 }
@@ -6254,6 +6263,10 @@ bool isAllowedMove(int vehicleId, MAP *srcTile, MAP *dstTile)
 
 }
 
+/*
+Whether the engine stops the unit from moving between two tiles in enemy zones of control.
+Only probe teams and cloaked units pass: an artifact is stopped as any other land unit.
+*/
 bool isZocAffectedUnit(int unitId)
 {
 	UNIT *unit = getUnit(unitId);
@@ -6261,7 +6274,7 @@ bool isZocAffectedUnit(int unitId)
 	if (unit->triad() != TRIAD_LAND)
 		return false;
 
-	if (unit->plan == PLAN_PROBE || unit->plan == PLAN_ARTIFACT)
+	if (unit->plan == PLAN_PROBE)
 		return false;
 
 	if (unit_has_ability(unitId, ABL_CLOAKED))
@@ -6514,6 +6527,46 @@ MAP *getVehicleMoveToDestination(int vehicleId)
 
 }
 
+/*
+The final target of the vehicle: where it goes over several turns, whatever its order is now.
+A vehicle walking to a transport, waiting for it or riding it keeps its target, so does one that holds and waits for the others.
+It is kept in the last waypoint: the game uses it only for a patrol with three points, which AI vehicles never have.
+The waypoints are saved with the game, so the target survives a reload.
+Returns nullptr if the vehicle has no target.
+*/
+const int TARGET_WAYPOINT_INDEX = 3;
+
+MAP *getVehicleTarget(int vehicleId)
+{
+	VEH *vehicle = getVehicle(vehicleId);
+
+	// a patrol with three points
+
+	if (vehicle->waypoint_count >= TARGET_WAYPOINT_INDEX)
+		return nullptr;
+
+	int x = vehicle->waypoint_x[TARGET_WAYPOINT_INDEX];
+	int y = vehicle->waypoint_y[TARGET_WAYPOINT_INDEX];
+
+	if (!isOnMap(x, y))
+		return nullptr;
+
+	return getMapTile(x, y);
+
+}
+
+void setVehicleTarget(int vehicleId, MAP const *target)
+{
+	VEH *vehicle = getVehicle(vehicleId);
+
+	if (vehicle->waypoint_count >= TARGET_WAYPOINT_INDEX)
+		return;
+
+	vehicle->waypoint_x[TARGET_WAYPOINT_INDEX] = target == nullptr ? -1 : getX(target);
+	vehicle->waypoint_y[TARGET_WAYPOINT_INDEX] = target == nullptr ? -1 : getY(target);
+
+}
+
 bool isHoveringLandUnit(int unitId)
 {
 	UNIT *unit = getUnit(unitId);
@@ -6600,7 +6653,7 @@ double getBaseEnergyMultiplier(int baseId)
 	BASE *base = getBase(baseId);
 	Faction *faction = getFaction(base->faction_id);
 
-	double economyAllocation = static_cast<double>(10 - faction->SE_alloc_labs + faction->SE_alloc_psych) / 10.0;
+	double economyAllocation = static_cast<double>(10 - faction->SE_alloc_labs - faction->SE_alloc_psych) / 10.0;
 	double economyMultiplier = getBaseEconomyMultiplier(baseId);
 	double labsAllocation = static_cast<double>(faction->SE_alloc_labs) / 10.0;
 	double labsMultiplier = getBaseLabsMultiplier(baseId);
@@ -7387,17 +7440,28 @@ bool isInterceptorUnit(int unitId)
 	return Chassis[Units[unitId].chassis_id].triad == TRIAD_AIR && isUnitHasAbility(unitId, ABL_AIR_SUPERIORITY);
 }
 /*
-Unit that can be stationed at a defended location to defend it: infantry defender, land artillery or interceptor.
-Ships and other aircraft are not dedicated defenders: their chassis premium is wasted when they sit in a base
-and without armor or the air superiority weapon bonus they defend poorly.
+Unit stationed at a defended location to defend it: a garrison, a scout patrol or an interceptor.
+All other units are field units: they defend a location only temporarily, when they stand at it and it is short of defenders.
+A scout patrol defends until there is a better armor; it explores and attacks as well.
 */
 bool isDefenseCandidateUnit(int unitId)
 {
-	return isInfantryDefensiveUnit(unitId) || isLandArtilleryUnit(unitId) || isInterceptorUnit(unitId);
+	return isGarrisonUnit(unitId) || unitId == BSC_SCOUT_PATROL || isInterceptorUnit(unitId);
 }
 bool isDefenseCandidateVehicle(int vehicleId)
 {
 	return isDefenseCandidateUnit(Vehs[vehicleId].unit_id);
+}
+/*
+Pure defender: armored conventional infantry without a weapon. It only defends.
+*/
+bool isGarrisonUnit(int unitId)
+{
+	return Units[unitId].chassis_id == CHS_INFANTRY && isCombatUnit(unitId) && getUnitOffenseValue(unitId) == 1 && getUnitDefenseValue(unitId) > 1;
+}
+bool isGarrisonVehicle(int vehicleId)
+{
+	return isGarrisonUnit(Vehs[vehicleId].unit_id);
 }
 bool isInterceptorVehicle(int vehicleId)
 {

@@ -2559,8 +2559,7 @@ int getStockpileEnergy(int baseId)
 
 /*
 Patches:
-1. AI transport steals passenger from other transports when their paths cross. This modification makes sure they don't.
-2. Path::move sometimes cannot move land unit through ZOC. This modification offers alternative path.
+Path::move sometimes cannot move land unit through ZOC. This modification offers alternative path.
 */
 int __cdecl wtp_mod_order_veh(int vehicleId, int angle, int a3)
 {
@@ -2611,25 +2610,6 @@ int __cdecl wtp_mod_order_veh(int vehicleId, int angle, int a3)
 	}
 	else
 	{
-		// correct sea transport path
-		
-		if (isSeaTransportVehicle(vehicleId))
-		{
-			// check if there is a sea transport at a given angle
-			
-			if (!isAdjacentTransportAtSea(vehicleId, angle))
-				return order_veh(vehicleId, angle, a3);
-			
-			// try other angles
-			
-			for (int newAngle = angle + 1; newAngle < angle + ANGLE_COUNT; newAngle++)
-			{
-				if (!isAdjacentTransportAtSea(vehicleId, newAngle % ANGLE_COUNT))
-					return order_veh(vehicleId, newAngle, a3);
-			}
-			
-		}
-		
 		// correct land unit ZOC movement
 		
 		int destinationVehicleFactionId = veh_who(x, y);
@@ -2704,56 +2684,6 @@ bool isValidMovementAngle(int vehicleId, int angle)
 	// otherwise, return true
 
 	return true;
-
-}
-
-/*
-Verifies that there is same faction transport from given vehicle by given angle.
-*/
-bool isAdjacentTransportAtSea(int vehicleId, int angle)
-{
-	VEH *vehicle = getVehicle(vehicleId);
-
-	// find target tile
-
-	int x = wrap(vehicle->x + BASE_TILE_OFFSETS[angle + 1][0]);
-	int y = vehicle->y + BASE_TILE_OFFSETS[angle + 1][1];
-	MAP *tile = getMapTile(x, y);
-
-	// verify there is no base
-
-	if (map_has_item(tile, BIT_BASE_IN_TILE))
-		return false;
-
-	// get target tile stack
-
-	int targetTileVehicleId = veh_at(x, y);
-
-	// iterate target tile stack to find same faction transport
-
-	for (int targetTileStackVehicleId : getStackVehicleIds(targetTileVehicleId))
-	{
-		VEH *targetTileStackVehicle = &(Vehs[targetTileStackVehicleId]);
-
-		// same faction
-
-		if (targetTileStackVehicle->faction_id != vehicle->faction_id)
-			continue;
-
-		// transport
-
-		if (!isTransportVehicle(targetTileStackVehicleId))
-			continue;
-
-		// found
-
-		return true;
-
-	}
-
-	// not found
-
-	return false;
 
 }
 
@@ -2866,42 +2796,6 @@ void __cdecl modified_vehicle_range_boom(int x, int y, int flags)
 	*current_attacker = currentAttacker;
 	*current_defender = currentDefender;
 
-}
-
-/*
-Intercept stack_veh call to disable WTP AI transports to pick up everybody.
-*/
-void __cdecl modified_stack_veh_disable_transport_pick_everybody(int vehicleId, int flag)
-{
-	VEH *vehicle = getVehicle(vehicleId);
-	MAP *vehicleTile = getVehicleMapTile(vehicleId);
-	int region = vehicleTile->region;
-	Faction *faction = getFaction(vehicle->faction_id);
-	
-	// get faction strategy flag 2 for this region
-	
-	byte region_base_plan = faction->region_base_plan[region];
-	
-	if (isWtpEnabledFaction(vehicle->faction_id) && isBaseAt(vehicleTile))
-	{
-		// temporary set strategy flag to not pick up combat units
-		
-		faction->region_base_plan[region] = 2;
-		
-	}
-	
-	// execute original code
-	
-	stack_veh(vehicleId, flag);
-	
-	if (isWtpEnabledFaction(vehicle->faction_id))
-	{
-		// restore strategy flag
-		
-		faction->region_base_plan[region] = region_base_plan;
-		
-	}
-	
 }
 
 /*

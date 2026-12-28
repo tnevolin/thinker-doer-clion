@@ -1099,6 +1099,56 @@ void autoplay_journal_assignment(char const* type, int vehicleId, int requestX, 
 }
 
 /*
+The predicted chance that a combat vehicle is destroyed next turn where it ends its faction turn, whether the tile is an own base or bunker, and its relative health.
+The vehicle is identified by pad_0; its actual loss shows in the vehicle rows of the next turn.
+*/
+void autoplay_journal_retaliation(int vehicleId, double lossProbability, bool protectedTile, double health, double noGarrisonProbability, double noBombardmentProbability)
+{
+	if (!journalFile)
+		return;
+
+	VEH* vehicle = &Vehs[vehicleId];
+	fprintf(journalFile, "L\t%d\t%d\t%d\t%s\t%d\t%d\t%.4f\t%d\t%.2f\t%.4f\t%.4f\n",
+		*CurrentTurn, vehicle->faction_id, vehicle->pad_0, vehicle->name(), vehicle->x, vehicle->y, lossProbability, protectedTile ? 1 : 0, health, noGarrisonProbability, noBombardmentProbability);
+}
+
+/*
+A target dropped from the strike plan: the expected loss its strike adds to the exposed vehicles exceeds the strike gain.
+*/
+void autoplay_journal_strike_veto(int factionId, int x, int y, double strikeGain, double addedLoss)
+{
+	if (!journalFile)
+		return;
+
+	fprintf(journalFile, "J\t%d\t%d\t%d\t%d\t%.4f\t%.4f\n", *CurrentTurn, factionId, x, y, strikeGain, addedLoss);
+}
+
+/*
+A base the combat vehicles head for: the vehicles, those gathered, the part of the enemies around they cover and the part they need to march.
+The gathered ones are not counted for an own base.
+*/
+void autoplay_journal_march(int factionId, int x, int y, bool own, int vehicleCount, int gatheredCount, double coverage, double requiredCoverage, bool march)
+{
+	if (!journalFile)
+		return;
+
+	fprintf(journalFile, "C\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%.2f\t%.2f\t%d\n", *CurrentTurn, factionId, x, y, own ? 1 : 0, vehicleCount, gatheredCount, coverage, requiredCoverage, march ? 1 : 0);
+}
+
+/*
+A vehicle hit by an enemy, identified by pad_0; written before the damage applies.
+*/
+void autoplay_journal_hit(int vehicleId, int inflicterFactionId, char kind)
+{
+	if (!journalFile || vehicleId < 0)
+		return;
+
+	VEH* vehicle = &Vehs[vehicleId];
+	fprintf(journalFile, "I\t%d\t%d\t%d\t%s\t%d\t%d\t%d\t%c\n",
+		*CurrentTurn, vehicle->faction_id, vehicle->pad_0, vehicle->name(), vehicle->x, vehicle->y, inflicterFactionId, kind);
+}
+
+/*
 An attack task execution: the vehicle and what it did about its target.
 The vehicle and the defender are identified by pad_0 (the permanent vehicle identity), vehicle ids shift when a vehicle dies.
 The combat itself happens in the move that follows, its outcome shows in the vehicle rows.

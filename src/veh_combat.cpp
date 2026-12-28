@@ -710,6 +710,13 @@ static int __cdecl find_defender(int veh_id_def, int veh_id_atk, int combat_type
     return best_veh_id;
 }
 
+// [WTP]
+// the defender the engine picks against the attacker, without the side effects of mod_best_defender
+int wtp_find_defender(int veh_id_def, int veh_id_atk, int combat_type) {
+    return find_defender(veh_id_def, veh_id_atk, combat_type);
+}
+//
+
 static int current_atk_veh_id = -1;
 static int current_def_veh_id = -1;
 
@@ -2142,6 +2149,7 @@ int __cdecl mod_battle_fight_2(int veh_id_atk, int offset, int tx, int ty, int t
                 // autoplay combat statistics: expected and real bombardment damage
                 autoplay_battle_expected_bombardment(faction_id_atk, veh_def->faction_id, veh_def->cur_hitpoints(), damage_limit, off_value, def_value, veh_def->reactor_type());
                 autoplay_battle_damage(veh_def->faction_id, faction_id_atk, damage_value);
+                autoplay_journal_hit(veh_id_def, faction_id_atk, 'B');
                 veh_def->damage_taken += damage_value;
                 veh_def->state |= VSTATE_HAS_MOVED;
                 if (veh_def->is_former()) {
@@ -2266,6 +2274,7 @@ int __cdecl mod_battle_fight_2(int veh_id_atk, int offset, int tx, int ty, int t
     // [WTP]
     // autoplay combat statistics: expected losses of the fight
     autoplay_battle_expected_melee(faction_id_atk, faction_id_def, veh_atk->cur_hitpoints(), veh_atk_val, veh_def->cur_hitpoints(), veh_def_val, offense_out, defense_out);
+    autoplay_journal_hit(veh_id_def, faction_id_atk, 'M');
 
     while (veh_atk->cur_hitpoints() > 0 && veh_def->cur_hitpoints() > 0) {
 		
@@ -2652,6 +2661,7 @@ int __cdecl mod_battle_fight_2(int veh_id_atk, int offset, int tx, int ty, int t
                 || veh->waypoint_x[0] == veh_id_def
                 || veh->waypoint_x[0] < 0)) {
                     autoplay_battle_damage(veh->faction_id, faction_id_atk, veh->cur_hitpoints()); // [WTP]
+                    if (iter_veh_id != veh_id_def) autoplay_journal_hit(iter_veh_id, faction_id_atk, 'C'); // [WTP]
                     veh->damage_taken = veh->max_hitpoints();
                     num_damaged++;
                 }
@@ -2664,6 +2674,7 @@ int __cdecl mod_battle_fight_2(int veh_id_atk, int offset, int tx, int ty, int t
                         value = veh->reactor_type();
                     }
                     autoplay_battle_damage(veh->faction_id, faction_id_atk, std::min(conf.collateral_damage_value * value, veh->cur_hitpoints())); // [WTP]
+                    if (iter_veh_id != veh_id_def) autoplay_journal_hit(iter_veh_id, faction_id_atk, 'C'); // [WTP]
                     veh->damage_taken += conf.collateral_damage_value * value;
                     veh->state |= VSTATE_HAS_MOVED;
                     num_damaged++;

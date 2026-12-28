@@ -1404,6 +1404,10 @@ int option_handler(void* user, const char* section, const char* name, const char
     {
         cf->ai_terraforming_nutrientWeight = atof(value);
     }
+    else if (MATCH("ai_terraforming_nutrientGrowthMultiplier"))
+    {
+        cf->ai_terraforming_nutrientGrowthMultiplier = atof(value);
+    }
     else if (MATCH("ai_terraforming_mineralWeight"))
     {
         cf->ai_terraforming_mineralWeight = atof(value);
@@ -1504,6 +1508,10 @@ int option_handler(void* user, const char* section, const char* name, const char
     {
         cf->ai_base_threat_approach_power = atof(value);
     }
+    else if (MATCH("ai_base_threat_kill_weight"))
+    {
+        cf->ai_base_threat_kill_weight = atof(value);
+    }
     else if (MATCH("ai_base_threat_attraction_power"))
     {
         cf->ai_base_threat_attraction_power = atof(value);
@@ -1524,9 +1532,9 @@ int option_handler(void* user, const char* section, const char* name, const char
     {
         cf->ai_base_threat_exponent = atof(value);
     }
-    else if (MATCH("ai_base_defense_reserve"))
+    else if (MATCH("ai_base_defense_band"))
     {
-        cf->ai_base_defense_reserve = atof(value);
+        cf->ai_base_defense_band = atof(value);
     }
     else if (MATCH("ai_base_threat_bombardment_rounds"))
     {
@@ -1539,6 +1547,14 @@ int option_handler(void* user, const char* section, const char* name, const char
     else if (MATCH("ai_defense_travel_time_scale"))
     {
         cf->ai_defense_travel_time_scale = atof(value);
+    }
+    else if (MATCH("ai_travel_risk_time_scale"))
+    {
+        cf->ai_travel_risk_time_scale = atof(value);
+    }
+    else if (MATCH("ai_race_travel_time_ratio"))
+    {
+        cf->ai_race_travel_time_ratio = atof(value);
     }
     else if (MATCH("ai_combat_priority_repair"))
     {
@@ -1560,9 +1576,13 @@ int option_handler(void* user, const char* section, const char* name, const char
     {
         cf->ai_combat_target_budget = atoi(value);
     }
-    else if (MATCH("ai_combat_kill_margin"))
+    else if (MATCH("ai_march_radius"))
     {
-        cf->ai_combat_kill_margin = atof(value);
+        cf->ai_march_radius = atof(value);
+    }
+    else if (MATCH("ai_march_commitment"))
+    {
+        cf->ai_march_commitment = atof(value);
     }
     else if (MATCH("ai_combat_advantage"))
     {

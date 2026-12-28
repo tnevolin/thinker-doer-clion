@@ -29,31 +29,46 @@ void moveCombatStrategy()
 /*
 Assigns the vehicles to the combat requests every turn: the defended locations (bases and bunkers), the pods, the enemy stacks and bases to attack or capture and the repair and monolith places.
 The defended locations take their defenders first. The other requests compete for the vehicles left by one metric: the gain of the vehicle at the request discounted by the travel time.
+- The defenders of the plan are the garrisons (armored infantry without a weapon), which only defend, the scout patrols and the interceptors (isDefenseCandidateUnit).
+  All other vehicles are field units: they defend a location only as temporary defenders.
 - The gain of a vehicle at a defended location is protection gain plus, for a base, police gain: the same vehicle serves both purposes, so they accumulate.
   The gain of the location is recomputed after every assignment.
   The defenders are planned first: where every defender should be, whether it stands there or has to travel.
-  The plan fills a location up to the reserved mark; the present defense is kept up to the required mark, the reserved mark less the reserve:
-  the defenders above the required mark are a reserve the plan moves to a location whose need rises.
+  A location keeps the defenders it had the last turn, standing there or on the way, up to the high mark of the tolerance band.
+  When they reach the low mark the location is solid: the plan leaves it alone, whatever its threat did within the band. Otherwise the plan fills it up to the high mark.
+  The defenders above the high mark are free: the plan moves them to the locations below the low mark. The police is checked apart: a solid base still takes the police it needs.
   The first land defender of every location is planned before the further ones: the one with the highest gain there over its best gain elsewhere.
   The further defenders are planned by gain: the vehicle and location pair with the highest gain first.
   A location whose present defense is short also takes the other land combat vehicles standing at it as temporary defenders for this turn,
   each when its gain there beats its best other task; the plan and the production do not count them.
   A temporary defender holds the location and fights from it: it attacks this turn the enemies that can attack the location next turn.
   A land artillery defender standing at its location fires from it at the enemies that can attack the location next turn, then holds.
-- The gain of a pod is the pod bonus. A vehicle already moving to a pod gets a stickiness bonus.
+- The gain of a pod is the pod bonus. A vehicle already going to a pod gets a stickiness bonus.
+  One vehicle goes to a pod, the one that gains the most from it.
   Pods are requested anywhere on the map: a pod on another land mass is reached by transport.
 Vehicles not needed anywhere are left to the other strategies.
 - A field stack, a garrisoned base and an empty base are one kind of target: its defenders (maybe none) and its base (maybe none).
   The gain of a capture of an empty base is the value of the base, discounted by the travel time to the attack position.
-  A vehicle already moving to the target or to its attack position gets a stickiness bonus.
+  A vehicle already going to the target, waiting for others near it or being ferried to it gets a stickiness bonus.
 - The gain of an attack on an enemy stack is the value of one kill times the chance to win minus the expected loss of the attacker itself
   (the chance to lose times its destruction gain; bombardment risks nothing), discounted by the travel time to the attack position.
   A damaged vehicle has a lower chance to win and a lower net gain, so there is no cut-off by damage.
-  The value of one kill is the average destroy value of the stack plus its share of the base capture value if the stack stands in a base.
-- A target takes the attackers it needs and no more: they are expected to destroy its defenders with a margin (AttackTarget::getRequiredDamage).
+  The value of one kill is the average destroy value of the stack plus its share of the base capture value if the stack stands in a base:
+  the base value is divided equally between the kills of all defenders and the capture.
+  A bombardment is worth the share of a kill equal to the health it removes from all vehicles of the stack, down to the limit of the bombardment damage.
+- A target takes the attackers it needs and no more: they are expected to destroy its defenders (AttackTarget::getRequiredDamage).
+  A guarded base needs one more vehicle able to capture it (AttackTarget::getCaptureSlots): it comes last, enters the emptied base or attacks what is left.
   An attack with combat efficiency e is expected to destroy 1 - exp(-e) defenders: a lost fight still wears the defender down, a won one destroys one.
-  The attacks this turn count first. The multi turn approaches are taken by gain while the target needs damage.
+  The attacks this turn count first.
   An empty base needs one capturer. An empty base an armed hostile vehicle can reach within a turn needs none: only an attack this turn captures it.
+- A target that is not struck this turn is not approached by itself: until the vehicle comes there the enemies move, die and get replaced.
+  The vehicle heads for a base instead, enemy or own, valued as one imagined base with all the enemy targets around it, their weight fading to nothing at the radius.
+  The vehicle takes a part of every target it counts, so the targets take their attackers whatever base these head for.
+  A base all its vehicles together do not cover gets none. The vehicles of an enemy base gather in an own base first and march from it once there are enough of them.
+  A vehicle with no base to head for is left to the other strategies.
+- The strikes this turn are planned first, then vetoed by the retaliation: the hostile attacks next turn on the vehicles where they end this turn.
+  A target is struck only if its strike gains more than the expected loss it adds to all the exposed vehicles (RetaliationField).
+  An attack outside the plan pays the retaliation it adds at execution.
 - The gain of a repair is the value of the damage healed, discounted by the travel plus the repair time, at the best place within the repair distance;
   a monolith adds the value of the morale promotion.
 The production demand left by the vehicles is estimated separately (estimateProductionDemand).
@@ -70,6 +85,7 @@ void assignCombatVehicles()
 	podRequests.clear();
 
 	double podGain = getGainBonus(conf.ai_production_pod_bonus);
+	std::vector<int> rivalVehicleIds = getRivalVehicleIds(false);
 
 	for (MAP *pod : aiData.pods)
 	{
@@ -79,7 +95,7 @@ void assignCombatVehicles()
 		if (aiData.getTileInfo(pod).blocks.at(aiFactionId))
 			continue;
 
-		podRequests.push_back({pod, podGain});
+		podRequests.push_back({pod, podGain, getRivalTravelTime(rivalVehicleIds, pod)});
 
 	}
 
@@ -115,6 +131,22 @@ void assignCombatVehicles()
 
 	std::vector<CombatOption> options;
 
+	// the location a vehicle defended the last turn is its target
+	// no vehicle has a target in a save made without them: then a vehicle defends the location it moves to or stands at
+	// a new vehicle has no target yet: it is free for the location it was built for
+
+	bool targetsRemembered = std::any_of(aiData.combatVehicleIds.begin(), aiData.combatVehicleIds.end(), [](int vehicleId) { return getVehicleTarget(vehicleId) != nullptr; });
+
+	auto getDefendedLocation = [&](int vehicleId) -> MAP const *
+	{
+		if (targetsRemembered)
+			return getVehicleTarget(vehicleId);
+
+		MAP const *destination = getVehicleMoveToDestination(vehicleId);
+		return destination != nullptr ? destination : getVehicleMapTile(vehicleId);
+
+	};
+
 	for (int vehicleId : aiData.combatVehicleIds)
 	{
 		VEH *vehicle = getVehicle(vehicleId);
@@ -124,11 +156,12 @@ void assignCombatVehicles()
 		if (!isVehicleAvailable(vehicleId))
 			continue;
 
-		// defender stationed at a location: infantry, land artillery or interceptor
+		// defender stationed at a location: garrison, scout patrol or interceptor
 
 		if (isDefenseCandidateVehicle(vehicleId))
 		{
 			bool air = (vehicle->triad() == TRIAD_AIR);
+			MAP const *defendedLocation = getDefendedLocation(vehicleId);
 
 			for (auto &[tile, defendData] : aiData.defendLocations)
 			{
@@ -151,11 +184,7 @@ void assignCombatVehicles()
 
 				TileInfo &tileInfo = aiData.getTileInfo(tile);
 
-				bool committed =
-					(getVehicleMapTile(vehicleId) == tile)
-					||
-					(getVehicleMoveToDestination(vehicleId) == tile)
-				;
+				bool committed = (defendedLocation == tile);
 
 				options.push_back({vehicleId, &defendData, (tileInfo.base ? tileInfo.baseId : -1), nullptr, travelTime, travelTimeCoefficient, 0.0, committed});
 
@@ -184,15 +213,19 @@ void assignCombatVehicles()
 				if (travelTime == INF)
 					continue;
 
+				// a rival gets there first
+
+				if (isRaceLost(travelTime, podRequest.rivalTravelTime))
+					continue;
+
 				double travelTimeCoefficient = getCombatTravelTimeCoefficient(travelTime);
 
 				double gain = podRequest.gain * travelTimeCoefficient;
 
 				// stickiness: a vehicle already moving to this pod gets a bonus so a competing request has to be meaningfully better
 				// to redirect it, otherwise the far pods rotate between the vehicles and nobody arrives
-				// (a vehicle queued for sea transport has the pickup tile as waypoint and does not get the bonus while it is ferried)
 
-				if (getVehicleMoveToDestination(vehicleId) == podRequest.tile)
+				if (getVehicleTarget(vehicleId) == podRequest.tile)
 				{
 					gain *= (1.0 + conf.ai_committedTargetGainMargin);
 				}
@@ -284,7 +317,7 @@ void assignCombatVehicles()
 
 			double repairPriority = repairInfo.full ? conf.ai_combat_priority_repair : conf.ai_combat_priority_repair_partial;
 			double totalTime = std::max(1.0, travelTime + static_cast<double>(repairInfo.time));
-			double timeCoefficient = getCombatTravelTimeCoefficient(totalTime);
+			double timeCoefficient = getExponentialCoefficient(conf.ai_combat_travel_time_scale, totalTime - 1.0) * getTravelRiskCoefficient(travelTime);
 
 			double gain = getGainBonus(repairInfo.full ? fullRepairBonus : partRepairBonus) * timeCoefficient * repairPriority;
 
@@ -340,6 +373,10 @@ void assignCombatVehicles()
 
 	};
 
+	// the stacks not worth chasing by themselves: they only add to the value of a base to march to
+
+	std::vector<CombatOption> areaOptions;
+
 	robin_hood::unordered_flat_set<MAP const *> attackTargetTiles;
 
 	for (AttackTarget const &attackTarget : aiData.attackTargets)
@@ -356,7 +393,12 @@ void assignCombatVehicles()
 		if (!isVehicleAvailable(vehicleId))
 			continue;
 
-		MAP const *moveToDestination = getVehicleMoveToDestination(vehicleId);
+		// a garrison only defends
+
+		if (isGarrisonVehicle(vehicleId))
+			continue;
+
+		MAP const *lastTarget = getVehicleTarget(vehicleId);
 
 		// the attacks the vehicle can make this turn: the position with the most movement points left for every target
 		// a melee attack with less than a move left is hasty: it is weakened in proportion and valued so
@@ -396,14 +438,18 @@ void assignCombatVehicles()
 
 		}
 
-		auto addAttackOption = [&](AttackTarget &attackTarget, MapDoubleValue const &position, TaskType taskType, double attackValue, double attackLoss, bool exact, double damage, bool bombardment)
+		// the target being valued is not worth chasing by itself
+
+		bool areaOnly = false;
+
+		auto addAttackOption = [&](AttackTarget &attackTarget, MapDoubleValue const &position, TaskType taskType, double attackValue, double attackLoss, bool exact, double damage, bool bombardment, double killValue, double effectCoefficient)
 		{
 			// the time to attack: an attack this turn is not discounted, a multi turn approach is
 			// the attack itself takes a full move after the arrival
 			double travelTime = exact ? 0.0 : position.value + static_cast<double>(Rules->move_rate_roads) / static_cast<double>(std::max(1, getVehicleMaxMoves(vehicleId)));
 
 			CombatOption option = {vehicleId, nullptr, -1, nullptr, travelTime, getCombatTravelTimeCoefficient(travelTime), 0.0};
-			option.committed = (moveToDestination == attackTarget.tile || moveToDestination == position.tile);
+			option.committed = (lastTarget == attackTarget.tile);
 			option.attackedTarget = &attackTarget;
 			option.attackPosition = position.tile;
 			option.attackTaskType = taskType;
@@ -412,15 +458,20 @@ void assignCombatVehicles()
 			option.attackLoss = attackLoss;
 			option.damage = damage;
 			option.bombardment = bombardment;
+			option.killValue = killValue;
+			option.ownValue = getVehicleDestructionGain(vehicleId);
+			option.effectCoefficient = effectCoefficient;
+			option.capturer = taskType == TT_MELEE_ATTACK && attackTarget.getCaptureSlots() > 0.0 && attackTarget.isUnitCanCapture(unitId);
 			option.gain = getAttackTaskGain(option);
 
-			options.push_back(option);
+			(areaOnly ? areaOptions : options).push_back(option);
 
 		};
 
 		for (AttackTarget &attackTarget : aiData.attackTargets)
 		{
 			EnemyStackInfo *stack = attackTarget.getStack();
+			areaOnly = false;
 
 			// an empty base: a vehicle that can capture it does so for the whole value of the target
 
@@ -435,7 +486,7 @@ void assignCombatVehicles()
 
 				if (exactIterator != exactMeleePositions.end())
 				{
-					addAttackOption(attackTarget, MapDoubleValue(exactIterator->second.tile, 0.0), TT_MELEE_ATTACK, captureValue, 0.0, true, 1.0, false);
+					addAttackOption(attackTarget, MapDoubleValue(exactIterator->second.tile, 0.0), TT_MELEE_ATTACK, captureValue, 0.0, true, 1.0, false, captureValue, exactIterator->second.hastyCoefficient);
 					continue;
 				}
 
@@ -444,7 +495,7 @@ void assignCombatVehicles()
 				if (capturePosition.tile == nullptr || capturePosition.value == INF)
 					continue;
 
-				addAttackOption(attackTarget, capturePosition, TT_MELEE_ATTACK, captureValue, 0.0, false, 1.0, false);
+				addAttackOption(attackTarget, capturePosition, TT_MELEE_ATTACK, captureValue, 0.0, false, 1.0, false, captureValue, 1.0);
 
 				continue;
 
@@ -522,9 +573,9 @@ void assignCombatVehicles()
 				continue;
 
 			// worth chasing: a base or bunker, own territory, within a turn, or the vehicle is faster than the stack
+			// another stack counts for a march only, an alien one does not count at all
 
-			if
-			(
+			areaOnly =
 				!stack->tileBaseOrBunker
 				&&
 				stack->tile->owner != aiFactionId
@@ -534,7 +585,9 @@ void assignCombatVehicles()
 				artilleryPosition.value > 1.0
 				&&
 				speed <= stack->lowestSpeed
-			)
+			;
+
+			if (areaOnly && stack->alien)
 				continue;
 
 			// the modes
@@ -582,18 +635,15 @@ void assignCombatVehicles()
 
 				double damage = 1.0 - exp(-combatEffect);
 
-				// bombardment cannot kill by itself: its effect is scaled up for the purpose of valuation
-
-				if (attackMode.bombardment)
-				{
-					combatEffect = 1.0 + 4.0 * combatEffect;
-				}
-
 				// the value of one kill: the average destroy value of the stack and the share of the base capture value
 
-				double baseShare = conf.ai_combat_attack_priority_base * std::max(0.0, attackTarget.getCaptureGain()) / static_cast<double>(stack->vehiclePad0s.size());
+				double baseShare = attackTarget.getBaseShare();
 				double winningProbability = getWinningProbability(combatEffect);
-				double attackValue = (stack->destructionGain + baseShare) * winningProbability;
+
+				// bombardment does not kill: it is worth the health it removes from the stack, in vehicles
+
+				double destroyedVehicles = attackMode.bombardment ? combatEffect : winningProbability;
+				double attackValue = (stack->destructionGain + baseShare) * destroyedVehicles;
 
 				// the attacker risks itself in melee and artillery duel, but not in bombardment
 				// a missile is destroyed by the attack whatever the outcome
@@ -604,7 +654,7 @@ void assignCombatVehicles()
 					(1.0 - winningProbability) * getVehicleDestructionGain(vehicleId)
 				;
 
-				addAttackOption(attackTarget, attackMode.position, attackMode.taskType, attackValue, attackLoss, attackMode.exact, damage, attackMode.bombardment);
+				addAttackOption(attackTarget, attackMode.position, attackMode.taskType, attackValue, attackLoss, attackMode.exact, damage, attackMode.bombardment, stack->destructionGain + baseShare, attackMode.hastyCoefficient);
 
 			}
 
@@ -615,9 +665,13 @@ void assignCombatVehicles()
 	// protection gain and, for a base, police gain as in the defender production
 	// police is not provided by ogres
 
-	auto getDefendOptionGain = [](CombatOption const &option)
+	// a solid location needs no more protection
+
+	robin_hood::unordered_flat_set<DefendData const *> solidLocations;
+
+	auto getDefendOptionGain = [&solidLocations](CombatOption const &option)
 	{
-		double protectionGain = option.defendData->getVehicleGain(option.vehicleId) * option.travelTimeCoefficient;
+		double protectionGain = solidLocations.contains(option.defendData) ? 0.0 : option.defendData->getVehicleGain(option.vehicleId) * option.travelTimeCoefficient;
 
 		double policeGain = 0.0;
 
@@ -634,7 +688,7 @@ void assignCombatVehicles()
 
 		double gain = protectionGain + policeGain;
 
-		// stickiness: a defender staying at or moving to a location keeps it unless another location is meaningfully better
+		// stickiness: a defender of a location keeps it unless another location is meaningfully better
 
 		if (option.committed)
 		{
@@ -735,6 +789,61 @@ void assignCombatVehicles()
 	// the further defenders are assigned by gain
 
 	robin_hood::unordered_flat_set<DefendData const *> firstDefenderLocations;
+
+	// kept defenders: a location keeps the defenders it had the last turn, best first, until they reach the high mark and the police is sufficient
+	// the location is solid when those there within PRODUCTION_ARRIVAL_TIME hold the low mark: the threat moves within the band and the defenders stay
+	// a solid location takes no more protection, so it does not draw the free vehicles
+
+	for (auto &[tile, defendData] : aiData.defendLocations)
+	{
+		while (true)
+		{
+			CombatOption *keptOption = nullptr;
+
+			for (CombatOption &option : options)
+			{
+				if (option.defendData != &defendData || !option.committed || option.gain <= 0.0 || defenderVehicleIds.contains(option.vehicleId))
+					continue;
+
+				if (keptOption == nullptr || option.gain > keptOption->gain)
+				{
+					keptOption = &option;
+				}
+
+			}
+
+			if (keptOption == nullptr)
+				break;
+
+			if (!assignDefender(*keptOption, keptOption->gain))
+			{
+				keptOption->gain = 0.0;
+				continue;
+			}
+
+			if (getVehicle(keptOption->vehicleId)->triad() == TRIAD_LAND)
+			{
+				firstDefenderLocations.insert(&defendData);
+			}
+
+		}
+
+		if (defendData.isProductionSufficient())
+		{
+			solidLocations.insert(&defendData);
+		}
+
+	}
+
+	for (CombatOption &option : options)
+	{
+		if (option.defendData != nullptr && solidLocations.contains(option.defendData) && !defenderVehicleIds.contains(option.vehicleId))
+		{
+			option.gain = getDefendOptionGain(option);
+		}
+	}
+
+	debug("\tsolid locations %d of %d\n", static_cast<int>(solidLocations.size()), static_cast<int>(aiData.defendLocations.size()));
 
 	// pinned defenders: a vehicle standing at a location stays there while the location without it is short in the present view
 	// a short location does not give its defenders to another short location: the others are filled from the free vehicles
@@ -852,6 +961,90 @@ void assignCombatVehicles()
 		if (getVehicle(assignedOption->vehicleId)->triad() == TRIAD_LAND)
 		{
 			firstDefenderLocations.insert(assignedOption->defendData);
+		}
+
+	}
+
+	// a garrison not needed anywhere holds the nearest location: the one it stands at, if any
+
+	{
+		robin_hood::unordered_flat_map<int, CombatOption *> nearestOptions;
+
+		for (CombatOption &option : options)
+		{
+			if (option.defendData == nullptr || defenderVehicleIds.contains(option.vehicleId) || !isGarrisonVehicle(option.vehicleId))
+				continue;
+
+			CombatOption *&nearestOption = nearestOptions[option.vehicleId];
+
+			if (nearestOption == nullptr || option.travelTime < nearestOption->travelTime)
+			{
+				nearestOption = &option;
+			}
+
+		}
+
+		for (auto &[vehicleId, nearestOption] : nearestOptions)
+		{
+			assignDefender(*nearestOption, nearestOption->defendData->getVehicleGain(vehicleId));
+		}
+
+	}
+
+	// one vehicle per pod: the pairs of a vehicle and a pod are taken from the best one down
+	// a second vehicle on the way to the same pod arrives for nothing, across the sea it takes a ferry for that
+	// a vehicle takes any pods it reaches this turn and one beyond, none below its repair
+
+	{
+		robin_hood::unordered_flat_map<int, double> repairGains;
+		std::vector<CombatOption *> podOptions;
+
+		for (CombatOption &option : options)
+		{
+			if (option.gain <= 0.0)
+				continue;
+
+			if (option.repairTile != nullptr)
+			{
+				double &repairGain = repairGains[option.vehicleId];
+				repairGain = std::max(repairGain, option.gain);
+			}
+			else if (option.podRequest != nullptr)
+			{
+				podOptions.push_back(&option);
+			}
+
+		}
+
+		std::stable_sort(podOptions.begin(), podOptions.end(), [](CombatOption const *option1, CombatOption const *option2) { return option1->gain > option2->gain; });
+
+		robin_hood::unordered_flat_set<MAP const *> takenPods;
+		robin_hood::unordered_flat_set<int> remotePodVehicleIds;
+
+		for (CombatOption *option : podOptions)
+		{
+			bool remote = option->travelTime > 1.0;
+			auto repairGainIterator = repairGains.find(option->vehicleId);
+
+			if
+			(
+				defenderVehicleIds.contains(option->vehicleId)
+				|| takenPods.contains(option->podRequest->tile)
+				|| (remote && remotePodVehicleIds.contains(option->vehicleId))
+				|| (repairGainIterator != repairGains.end() && repairGainIterator->second > option->gain)
+			)
+			{
+				option->gain = 0.0;
+				continue;
+			}
+
+			takenPods.insert(option->podRequest->tile);
+
+			if (remote)
+			{
+				remotePodVehicleIds.insert(option->vehicleId);
+			}
+
 		}
 
 	}
@@ -996,9 +1189,17 @@ void assignCombatVehicles()
 
 	robin_hood::unordered_flat_map<int, double> poolTopGains;
 	robin_hood::unordered_flat_map<int, CombatOption const *> poolTopOptions;
+	// the options the marching vehicles are reported by
+	std::deque<CombatOption> marchOptions;
+
+	robin_hood::unordered_flat_set<int> plannedVehicleIds;
 
 	auto trackPoolTop = [&](CombatOption const &option, double gain)
 	{
+		// a vehicle in a planned strike attacks first
+		if (plannedVehicleIds.contains(option.vehicleId))
+			return;
+
 		auto topIterator = poolTopGains.find(option.vehicleId);
 
 		if (topIterator == poolTopGains.end() || gain > topIterator->second)
@@ -1012,17 +1213,34 @@ void assignCombatVehicles()
 	auto addPoolTask = [&](CombatOption const &option, Task task, double gain)
 	{
 		task.priority = gain;
+
+		// a pod and the center of a march are remembered; an attack this turn and a repair are not
+
+		if (option.podRequest != nullptr)
+		{
+			task.target = option.podRequest->tile;
+		}
+		else if (option.attackedTarget != nullptr && task.type != TT_MELEE_ATTACK && task.type != TT_ARTILLERY_ATTACK)
+		{
+			task.target = option.attackedTarget->tile;
+		}
+		else if (option.marchTile != nullptr)
+		{
+			task.target = option.marchTile;
+		}
+
 		setTask(task);
 		trackPoolTop(option, gain);
 	};
 
 	// the attack tasks: one per target, the best mode
-	// an attack this turn is a local task, a multi turn approach is a remote one: a movement to the attack position
+	// an attack this turn is a local task, a march is a remote one
 	// the number of the targets is limited by the target budget
-	// a target takes the attackers it needs and no more: the defenders they are expected to destroy, with a margin
-	// the attacks this turn count first: a target they cover takes no approaching attackers
-	// the approaches are taken by gain while the target needs damage
-	// an approach to a covered target is not made a task: the vehicle takes its next option
+	// a target takes the attackers it needs and no more: the defenders they are expected to destroy
+	// first the strikes this turn: the attacks this turn that together cover a target
+	// then the march: the vehicles left head for the bases, enemy or own, valued by all the enemies and bases around them
+	// the other attacks this turn are tasks too, made only if they pay against the defender they meet
+	// a waiting vehicle does not attack its target alone, it only bombards it
 
 	{
 		struct Candidate
@@ -1102,54 +1320,105 @@ void assignCombatVehicles()
 			targetDamages.emplace(attackTarget.tile, TargetDamage(attackTarget));
 		}
 
-		// the attacks this turn: all are tasks, the target is checked at execution
-		// the best one of a vehicle is the attack it makes first unless an approach or a pod or repair task is above it: it wears the target down
+		// the planned strikes: the attacks this turn that together destroy a target
+		// the candidates are the attacks this turn of the vehicles that do not defend, the best mode per target, whatever their own gain:
+		// an attack that does not pay alone may pay in a strike
+		// an attack in a strike is worth the share of the target value its damage covers, minus its expected loss
+		// the artillery is assigned first: a bombardment costs the attacker nothing and the artillery clears the way for the melee
+		// a target that all its candidates together do not cover is closed first: it would only draw attackers away from the possible ones
+		// a target takes attackers by that gain until the damage it needs is covered
+		// then the least filled target that is not covered is dropped and its attackers are assigned again to the rest,
+		// until every target with attackers is covered
+		// a dropped target gets a second chance: the vehicles left free may cover it together
+		// a planned attack is made whatever defender it meets, the artillery first, then the melee, before any other task
 
-		std::vector<Candidate> remoteCandidates;
+		// the gain of an attack in a strike: the share of the target value its damage covers, minus its expected loss
+		// 0 for a target that needs no damage or has no value
 
-		for (auto &[vehicleId, candidates] : vehicleCandidates)
+		auto getStrikeGain = [&](CombatOption const &option)
 		{
-			Candidate const *bestExactCandidate = nullptr;
-			double bestRemoteGain = 0.0;
+			double requiredDamage = option.attackedTarget->getRequiredDamage();
+			double targetValue = option.attackedTarget->getCombatValue();
 
-			for (Candidate const &candidate : candidates)
+			if (requiredDamage <= 0.0 || targetValue <= 0.0)
+				return 0.0;
+
+			// the base value is shared with the capturer
+
+			double destroyValue = option.attackedTarget->getDestroyGain();
+			double unitDamageValue = destroyValue / requiredDamage + (targetValue - destroyValue) / (requiredDamage + option.attackedTarget->getCaptureSlots());
+
+			return unitDamageValue * option.damage - option.attackLoss;
+
+		};
+
+		struct StrikeCandidate
+		{
+			CombatOption const *option;
+			double gain;
+			bool artillery;
+		};
+
+		std::vector<StrikeCandidate> strikeCandidates;
+
+		{
+			robin_hood::unordered_flat_map<int, std::vector<CombatOption const *>> vehicleExactOptions;
+
+			for (CombatOption const &option : options)
 			{
-				CombatOption const &option = *candidate.option;
-
-				if (!option.exact)
-				{
-					remoteCandidates.push_back(candidate);
-					bestRemoteGain = std::max(bestRemoteGain, candidate.gain);
+				if (option.attackedTarget == nullptr || !option.exact || defenderVehicleIds.contains(option.vehicleId))
 					continue;
+
+				std::vector<CombatOption const *> &exactOptions = vehicleExactOptions[option.vehicleId];
+
+				bool found = false;
+
+				for (CombatOption const *&exactOption : exactOptions)
+				{
+					if (exactOption->attackedTarget == option.attackedTarget)
+					{
+						if (option.gain > exactOption->gain)
+						{
+							exactOption = &option;
+						}
+						found = true;
+						break;
+					}
 				}
 
-				addPoolTask(option, Task(vehicleId, option.attackTaskType, option.attackPosition, option.attackedTarget->tile), candidate.gain);
-
-				debug("\t[%4d] attack task %s -> %s from %s exact gain=%5.2f\n", vehicleId, getLocationString(getVehicleMapTile(vehicleId)), getLocationString(option.attackedTarget->tile), getLocationString(option.attackPosition), candidate.gain);
-
-				if (bestExactCandidate == nullptr || candidate.gain > bestExactCandidate->gain)
+				if (!found)
 				{
-					bestExactCandidate = &candidate;
+					exactOptions.push_back(&option);
 				}
 
 			}
 
-			if (bestExactCandidate != nullptr && bestExactCandidate->gain > std::max(bestRemoteGain, getOtherTerminalGain(vehicleId)))
+			for (auto const &[vehicleId, exactOptions] : vehicleExactOptions)
 			{
-				targetDamages.at(bestExactCandidate->option->attackedTarget->tile).take(*bestExactCandidate->option);
+				for (CombatOption const *option : exactOptions)
+				{
+					double gain = getStrikeGain(*option);
+
+					// a pod or repair task worth more keeps the vehicle: a damaged vehicle repairs rather than strikes
+
+					if (gain <= 0.0 || gain <= getOtherTerminalGain(vehicleId))
+						continue;
+
+					strikeCandidates.push_back({option, gain, option->attackTaskType == TT_ARTILLERY_ATTACK});
+				}
+
 			}
 
 		}
 
-		// the approaches: by gain, one per vehicle, while the target needs damage
-
 		std::sort
 		(
-			remoteCandidates.begin(),
-			remoteCandidates.end(),
-			[](Candidate const &a, Candidate const &b)
+			strikeCandidates.begin(),
+			strikeCandidates.end(),
+			[](StrikeCandidate const &a, StrikeCandidate const &b)
 			{
 				return
+					a.artillery != b.artillery ? a.artillery :
 					a.gain != b.gain ? a.gain > b.gain :
 					a.option->vehicleId != b.option->vehicleId ? a.option->vehicleId < b.option->vehicleId :
 					a.option->attackedTarget->tile < b.option->attackedTarget->tile
@@ -1157,40 +1426,1085 @@ void assignCombatVehicles()
 			}
 		);
 
-		robin_hood::unordered_flat_set<int> approachingVehicleIds;
+		robin_hood::unordered_flat_map<MAP const *, TargetDamage> strikeDamages;
+		robin_hood::unordered_flat_map<int, StrikeCandidate const *> strikeAssignments;
+		// the targets left uncovered by the assignment: they may be covered later
+		robin_hood::unordered_flat_set<MAP const *> droppedTargetTiles;
+		// the targets not to strike: impossible to cover or vetoed
+		robin_hood::unordered_flat_set<MAP const *> closedTargetTiles;
 
-		for (Candidate const &candidate : remoteCandidates)
+		robin_hood::unordered_flat_map<MAP const *, std::vector<StrikeCandidate const *>> targetStrikeCandidates;
+
+		for (StrikeCandidate const &candidate : strikeCandidates)
 		{
-			CombatOption const &option = *candidate.option;
-			int vehicleId = option.vehicleId;
+			targetStrikeCandidates[candidate.option->attackedTarget->tile].push_back(&candidate);
+		}
 
-			if (approachingVehicleIds.contains(vehicleId))
-				continue;
+		// a strike on one target by the vehicles that do not strike yet: they are taken by gain while the target needs them
 
-			// a pod or repair task above it occupies the vehicle
+		struct TargetStrike
+		{
+			std::vector<StrikeCandidate const *> candidates;
+			TargetDamage damage;
+			double gain = 0.0;
+		};
 
-			if (candidate.gain <= getOtherTerminalGain(vehicleId))
-				continue;
+		auto getTargetStrike = [&](MAP const *targetTile)
+		{
+			std::vector<StrikeCandidate const *> const &candidates = targetStrikeCandidates.at(targetTile);
 
-			TargetDamage &targetDamage = targetDamages.at(option.attackedTarget->tile);
+			TargetStrike strike;
+			strike.damage = TargetDamage(*candidates.front()->option->attackedTarget);
 
-			if (!targetDamage.isNeeded(option))
+			for (StrikeCandidate const *candidate : candidates)
 			{
-				debug("\t[%4d] attack task %s -> %s covered\n", vehicleId, getLocationString(getVehicleMapTile(vehicleId)), getLocationString(option.attackedTarget->tile));
-				continue;
+				CombatOption const &option = *candidate->option;
+
+				if (strikeAssignments.contains(option.vehicleId) || !strike.damage.isNeeded(option))
+					continue;
+
+				strike.damage.take(option);
+				strike.candidates.push_back(candidate);
+				strike.gain += candidate->gain;
+
 			}
 
-			Task task(vehicleId, TT_MOVE, option.attackPosition);
+			return strike;
+
+		};
+
+		// close the targets that all the vehicles in reach together do not cover
+
+		for (auto const &[targetTile, candidates] : targetStrikeCandidates)
+		{
+			if (!getTargetStrike(targetTile).damage.isCovered())
+			{
+				closedTargetTiles.insert(targetTile);
+				debug("\t%s strike impossible, vehicles in reach=%d\n", getLocationString(targetTile), static_cast<int>(candidates.size()));
+			}
+		}
+
+		auto assignStrikes = [&]()
+		{
+			for (StrikeCandidate const &candidate : strikeCandidates)
+			{
+				CombatOption const &option = *candidate.option;
+
+				if (strikeAssignments.contains(option.vehicleId))
+					continue;
+
+				if (closedTargetTiles.contains(option.attackedTarget->tile) || droppedTargetTiles.contains(option.attackedTarget->tile))
+					continue;
+
+				auto damageIterator = strikeDamages.find(option.attackedTarget->tile);
+
+				if (damageIterator == strikeDamages.end())
+				{
+					damageIterator = strikeDamages.emplace(option.attackedTarget->tile, TargetDamage(*option.attackedTarget)).first;
+				}
+
+				if (!damageIterator->second.isNeeded(option))
+					continue;
+
+				damageIterator->second.take(option);
+				strikeAssignments.emplace(option.vehicleId, &candidate);
+
+			}
+
+		};
+
+		auto releaseStrikeVehicles = [&](MAP const *targetTile)
+		{
+			for (auto iterator = strikeAssignments.begin(); iterator != strikeAssignments.end(); )
+			{
+				if (iterator->second->option->attackedTarget->tile == targetTile)
+				{
+					iterator = strikeAssignments.erase(iterator);
+				}
+				else
+				{
+					++iterator;
+				}
+			}
+
+		};
+
+		// assigns the strikes and drops the targets left uncovered, the least filled first, until every target with attackers is covered
+		// then the free vehicles strike the dropped targets they cover together, the target with the highest total gain first
+
+		auto settleStrikes = [&]()
+		{
+			assignStrikes();
+
+			while (true)
+			{
+				// the least filled target with attackers that is not covered
+
+				MAP const *leastFilledTile = nullptr;
+				double leastFilledShare = DBL_MAX;
+
+				for (auto const &[vehicleId, candidate] : strikeAssignments)
+				{
+					AttackTarget const &attackTarget = *candidate->option->attackedTarget;
+					TargetDamage const &targetDamage = strikeDamages.at(attackTarget.tile);
+
+					if (targetDamage.isCovered())
+						continue;
+
+					double filledShare = 1.0 - targetDamage.getRemainingShare();
+
+					if (filledShare < leastFilledShare || (filledShare == leastFilledShare && attackTarget.tile < leastFilledTile))
+					{
+						leastFilledTile = attackTarget.tile;
+						leastFilledShare = filledShare;
+					}
+
+				}
+
+				if (leastFilledTile == nullptr)
+					break;
+
+				droppedTargetTiles.insert(leastFilledTile);
+				releaseStrikeVehicles(leastFilledTile);
+				assignStrikes();
+
+			}
+
+			while (true)
+			{
+				MAP const *bestTile = nullptr;
+				TargetStrike bestStrike;
+
+				for (MAP const *targetTile : droppedTargetTiles)
+				{
+					TargetStrike strike = getTargetStrike(targetTile);
+
+					if (strike.candidates.empty() || !strike.damage.isCovered())
+						continue;
+
+					if (bestTile == nullptr || strike.gain > bestStrike.gain || (strike.gain == bestStrike.gain && targetTile < bestTile))
+					{
+						bestTile = targetTile;
+						bestStrike = strike;
+					}
+
+				}
+
+				if (bestTile == nullptr)
+					break;
+
+				for (StrikeCandidate const *candidate : bestStrike.candidates)
+				{
+					strikeAssignments.emplace(candidate->option->vehicleId, candidate);
+				}
+
+				strikeDamages.at(bestTile) = bestStrike.damage;
+				droppedTargetTiles.erase(bestTile);
+
+				debug("\t%s strike second chance gain=%5.2f vehicles=%d\n", getLocationString(bestTile), bestStrike.gain, static_cast<int>(bestStrike.candidates.size()));
+
+			}
+
+		};
+
+		settleStrikes();
+
+		// the retaliation veto: the hostile vehicles attack next turn the vehicles where they end this turn
+		// a strike leaves its attackers at their attack positions (a capturer in the captured base, a missile is gone) and destroys its target
+		// a target is struck only if its strike gains more than the expected loss it adds to all the exposed vehicles:
+		// the total loss with the strike against the total loss without it, its attackers staying where they stand and the target alive
+		// the target that pays the least below zero is dropped and its attackers are assigned again, then the plan is checked again
+
+		robin_hood::unordered_flat_map<int, MAP const *> const standingTiles = getCombatVehicleTiles(aiFactionId);
+
+		auto getStrikeEndTiles = [&](MAP const *exceptTargetTile)
+		{
+			robin_hood::unordered_flat_map<int, MAP const *> endTiles = standingTiles;
+
+			for (auto const &[vehicleId, candidate] : strikeAssignments)
+			{
+				CombatOption const &option = *candidate->option;
+
+				if (option.attackedTarget->tile == exceptTargetTile)
+					continue;
+
+				if (getVehicle(vehicleId)->is_missile())
+				{
+					endTiles.erase(vehicleId);
+					continue;
+				}
+
+				endTiles[vehicleId] = option.attackedTarget->getStack() == nullptr ? option.attackedTarget->tile : option.attackPosition;
+
+			}
+
+			return endTiles;
+
+		};
+
+		auto getStrikeDestroyedTiles = [&](MAP const *exceptTargetTile)
+		{
+			robin_hood::unordered_flat_set<MAP const *> destroyedTiles;
+
+			for (auto const &[vehicleId, candidate] : strikeAssignments)
+			{
+				AttackTarget const &attackTarget = *candidate->option->attackedTarget;
+
+				if (attackTarget.tile == exceptTargetTile || attackTarget.getStack() == nullptr)
+					continue;
+
+				destroyedTiles.insert(attackTarget.tile);
+
+			}
+
+			return destroyedTiles;
+
+		};
+
+		RetaliationField retaliationField;
+
+		while (true)
+		{
+			robin_hood::unordered_flat_map<MAP const *, double> targetStrikeGains;
+
+			for (auto const &[vehicleId, candidate] : strikeAssignments)
+			{
+				targetStrikeGains[candidate->option->attackedTarget->tile] += candidate->gain;
+			}
+
+			robin_hood::unordered_flat_map<int, MAP const *> planEndTiles = getStrikeEndTiles(nullptr);
+			retaliationField.build(aiFactionId, planEndTiles, getStrikeDestroyedTiles(nullptr));
+			double planLoss = retaliationField.getTotalLoss(planEndTiles);
+
+			MAP const *worstTargetTile = nullptr;
+			double worstNetGain = 0.0;
+			double worstStrikeGain = 0.0;
+			double worstAddedLoss = 0.0;
+
+			for (auto const &[targetTile, strikeGain] : targetStrikeGains)
+			{
+				robin_hood::unordered_flat_map<int, MAP const *> endTiles = getStrikeEndTiles(targetTile);
+				RetaliationField field;
+				field.build(aiFactionId, endTiles, getStrikeDestroyedTiles(targetTile));
+
+				double addedLoss = planLoss - field.getTotalLoss(endTiles);
+				double netGain = strikeGain - addedLoss;
+
+				debug("\t%s strike gain=%5.2f retaliation=%5.2f net=%5.2f\n", getLocationString(targetTile), strikeGain, addedLoss, netGain);
+
+				if (netGain < worstNetGain || (netGain == worstNetGain && worstTargetTile != nullptr && targetTile < worstTargetTile))
+				{
+					worstTargetTile = targetTile;
+					worstNetGain = netGain;
+					worstStrikeGain = strikeGain;
+					worstAddedLoss = addedLoss;
+				}
+
+			}
+
+			if (worstTargetTile == nullptr)
+				break;
+
+			debug("\t%s strike vetoed\n", getLocationString(worstTargetTile));
+			autoplay_journal_strike_veto(aiFactionId, getX(worstTargetTile), getY(worstTargetTile), worstStrikeGain, worstAddedLoss);
+
+			closedTargetTiles.insert(worstTargetTile);
+			releaseStrikeVehicles(worstTargetTile);
+			settleStrikes();
+
+		}
+
+		// the capturer of every base is its weakest attacker able to enter: it comes last
+
+		robin_hood::unordered_flat_map<MAP const *, CombatOption const *> strikeCapturers;
+
+		for (auto const &[vehicleId, candidate] : strikeAssignments)
+		{
+			CombatOption const &option = *candidate->option;
+
+			if (!option.capturer)
+				continue;
+
+			CombatOption const *&capturer = strikeCapturers[option.attackedTarget->tile];
+
+			if (capturer == nullptr || option.damage < capturer->damage || (option.damage == capturer->damage && option.vehicleId < capturer->vehicleId))
+			{
+				capturer = &option;
+			}
+
+		}
+
+		for (auto const &[vehicleId, candidate] : strikeAssignments)
+		{
+			CombatOption const &option = *candidate->option;
+			auto capturerIterator = strikeCapturers.find(option.attackedTarget->tile);
+			bool last = capturerIterator != strikeCapturers.end() && capturerIterator->second == &option;
+
+			Task task(vehicleId, option.attackTaskType, option.attackPosition, option.attackedTarget->tile);
+			task.planned = true;
+			task.priority = (candidate->artillery ? 2.0 : last ? 0.5 : 1.0) * PLANNED_STRIKE_PRIORITY + candidate->gain;
+			setTask(task);
+
+			poolTopGains[vehicleId] = candidate->gain;
+			poolTopOptions[vehicleId] = &option;
+			plannedVehicleIds.insert(vehicleId);
+
+			// the strike covers the target: no approach is needed
+
+			targetDamages.at(option.attackedTarget->tile).take(option);
+
+			debug("\t[%4d] attack task %s -> %s from %s strike gain=%5.2f\n", vehicleId, getLocationString(getVehicleMapTile(vehicleId)), getLocationString(option.attackedTarget->tile), getLocationString(option.attackPosition), candidate->gain);
+
+		}
+
+		// the march: the vehicles that neither defend nor strike this turn head for a base, enemy or own
+		// a base is the center of an area: the enemy vehicles around it (and around an enemy base the enemy bases, too) count as if they stood in it,
+		// their weight fading linearly from 1 at the center to 0 at the radius; the combat odds stay those of the real place
+		// the gain is that of one attack in this imagined base, the same as in a strike when the radius is 0:
+		//   the average part of a defender an attack destroys * (the average kill value + the base values shared by all the attacks and one capturer) - the average loss of an attack
+		//   where less than one enemy counts, the gain slides to that of an empty base: the base values with no loss
+		// the bases around an own base do not count: what the enemies near it can do to us is in their kill value
+		// the enemies change every turn, the bases do not: the vehicles keep their direction
+
+		struct MarchTarget
+		{
+			CombatOption const *option;
+			double strikeGain;
+			int index;
+			double units;
+			double destroyValue;
+			double baseValue;
+			bool canCapture;
+		};
+
+		struct MarchCenter
+		{
+			MAP const *tile;
+			// nullptr for an own base
+			AttackTarget const *attackTarget;
+		};
+
+		struct MarchWeight
+		{
+			MarchTarget const *target;
+			double weight;
+		};
+
+		// a vehicle at a center
+
+		struct MarchChoice
+		{
+			int center;
+			// the attack on the center base; nullptr for an own base
+			CombatOption const *option;
+			double commitment;
+			std::vector<MarchWeight> weights;
+			// the part of the need of the center one such vehicle covers, and the part of it lost if the vehicle is the capturer
+			double coverage;
+			double captureCoverage;
+			bool canCapture;
+		};
+
+		struct MarchVehicle
+		{
+			int vehicleId;
+			std::vector<MarchTarget> targets;
+			std::vector<MarchChoice> choices;
+			MarchChoice const *choice = nullptr;
+			double gain = 0.0;
+			int version = -1;
+		};
+
+		struct MarchValue
+		{
+			double gain = 0.0;
+			double units = 0.0;
+			double damage = 1.0;
+			double presence = 0.0;
+			double travelTime = 0.0;
+		};
+
+		double const marchRadius = conf.ai_march_radius;
+
+		auto getMarchWeight = [&](MAP const *tile1, MAP const *tile2)
+		{
+			double range = static_cast<double>(getRange(tile1, tile2));
+			return range == 0.0 ? 1.0 : range >= marchRadius ? 0.0 : 1.0 - range / marchRadius;
+		};
+
+		std::vector<MarchCenter> marchCenters;
+		robin_hood::unordered_flat_map<MAP const *, int> attackTargetIndexes;
+		std::vector<TargetDamage> initialMarchDamages;
+
+		for (AttackTarget const &attackTarget : aiData.attackTargets)
+		{
+			attackTargetIndexes.emplace(attackTarget.tile, static_cast<int>(initialMarchDamages.size()));
+			initialMarchDamages.push_back(targetDamages.at(attackTarget.tile));
+
+			// an empty base with an enemy next to it: the enemy counts in the area, so the base value does, too
+
+			if (attackTarget.isBase() && attackTarget.getStack() == nullptr && attackTarget.guarded)
+			{
+				initialMarchDamages.back().remaining = 1.0;
+				initialMarchDamages.back().required = 1.0;
+			}
+
+			if (attackTarget.isBase())
+			{
+				marchCenters.push_back({attackTarget.tile, &attackTarget});
+			}
+
+		}
+
+		for (int baseId : aiData.baseIds)
+		{
+			marchCenters.push_back({getBaseMapTile(baseId), nullptr});
+		}
+
+		std::vector<TargetDamage> marchDamages = initialMarchDamages;
+
+		auto getMarchValue = [&](MarchChoice const &choice)
+		{
+			MarchValue value;
+
+			double destroyValue = 0.0;
+			double captureValue = 0.0;
+			double noCaptureValue = 0.0;
+			double damageSum = 0.0;
+			double lossSum = 0.0;
+			double travelTimeSum = 0.0;
+
+			for (MarchWeight const &marchWeight : choice.weights)
+			{
+				MarchTarget const &target = *marchWeight.target;
+
+				if (!marchDamages.at(target.index).isNeeded(*target.option))
+					continue;
+
+				double unitWeight = marchWeight.weight * target.units;
+
+				value.units += unitWeight;
+				destroyValue += marchWeight.weight * target.destroyValue;
+				damageSum += unitWeight * target.option->damage;
+				lossSum += unitWeight * target.option->attackLoss;
+				travelTimeSum += unitWeight * target.option->travelTime;
+
+				if (choice.option != nullptr)
+				{
+					(target.canCapture ? captureValue : noCaptureValue) += marchWeight.weight * target.baseValue;
+				}
+
+			}
+
+			value.presence = std::min(1.0, value.units);
+			double loss = 0.0;
+
+			if (value.units > 0.0)
+			{
+				value.damage = 1.0 - value.presence * (1.0 - damageSum / value.units);
+				loss = value.presence * lossSum / value.units;
+				value.travelTime = travelTimeSum / value.units;
+			}
+
+			// an own base: the time to attack the enemies around it, an enemy one: the time to attack it
+
+			if (choice.option != nullptr)
+			{
+				value.travelTime = choice.option->travelTime;
+			}
+
+			value.gain = value.damage * (destroyValue / std::max(1.0, value.units) + (captureValue + value.presence * noCaptureValue) / (value.units + 1.0)) - loss;
+
+			return value;
+
+		};
+
+		// the vehicles and the centers they can choose
+
+		std::vector<MarchVehicle> marchVehicles;
+
+		{
+			robin_hood::unordered_flat_map<int, std::vector<MarchTarget>> vehicleMarchTargets;
+
+			for (std::vector<CombatOption> const *optionList : {&options, &areaOptions})
+			{
+				for (CombatOption const &option : *optionList)
+				{
+					int vehicleId = option.vehicleId;
+
+					if (option.attackedTarget == nullptr || defenderVehicleIds.contains(vehicleId) || temporaryDefenderVehicleIds.contains(vehicleId) || strikeAssignments.contains(vehicleId))
+						continue;
+
+					// the best mode of the vehicle against the target
+
+					AttackTarget const &attackTarget = *option.attackedTarget;
+					EnemyStackInfo *stack = attackTarget.getStack();
+
+					MarchTarget marchTarget =
+					{
+						&option,
+						getStrikeGain(option),
+						attackTargetIndexes.at(attackTarget.tile),
+						stack == nullptr ? 0.0 : static_cast<double>(stack->vehiclePad0s.size()),
+						stack == nullptr ? 0.0 : attackTarget.getDestroyGain(),
+						attackTarget.getCombatValue() - attackTarget.getDestroyGain(),
+						attackTarget.isUnitCanCapture(getVehicle(vehicleId)->unit_id)
+					};
+
+					std::vector<MarchTarget> &targets = vehicleMarchTargets[vehicleId];
+
+					if (!targets.empty() && targets.back().option->attackedTarget == option.attackedTarget)
+					{
+						if (marchTarget.strikeGain > targets.back().strikeGain)
+						{
+							targets.back() = marchTarget;
+						}
+					}
+					else
+					{
+						targets.push_back(marchTarget);
+					}
+
+				}
+
+			}
+
+			for (int vehicleId : aiData.combatVehicleIds)
+			{
+				auto iterator = vehicleMarchTargets.find(vehicleId);
+
+				if (iterator != vehicleMarchTargets.end())
+				{
+					marchVehicles.push_back({vehicleId, iterator->second, {}});
+				}
+
+			}
+
+		}
+
+		for (MarchVehicle &marchVehicle : marchVehicles)
+		{
+			int vehicleId = marchVehicle.vehicleId;
+			int triad = getVehicle(vehicleId)->triad();
+			MAP const *lastTarget = getVehicleTarget(vehicleId);
+
+			for (int center = 0; center < static_cast<int>(marchCenters.size()); center++)
+			{
+				MarchCenter const &marchCenter = marchCenters.at(center);
+
+				MarchChoice choice = {center, nullptr, lastTarget == nullptr ? 0.0 : getMarchWeight(lastTarget, marchCenter.tile), {}, 0.0, 0.0, false};
+
+				if (marchCenter.attackTarget != nullptr)
+				{
+					for (MarchTarget const &target : marchVehicle.targets)
+					{
+						if (target.option->attackedTarget == marchCenter.attackTarget)
+						{
+							choice.option = target.option;
+							choice.canCapture = target.canCapture;
+						}
+					}
+
+					if (choice.option == nullptr)
+						continue;
+
+				}
+
+				MAP const *centerPosition = choice.option == nullptr ? marchCenter.tile : choice.option->attackPosition;
+
+				for (MarchTarget const &target : marchVehicle.targets)
+				{
+					// an empty enemy base does not threaten an own one
+
+					if (choice.option == nullptr && target.units == 0.0)
+						continue;
+
+					double weight = getMarchWeight(marchCenter.tile, target.option->attackedTarget->tile);
+
+					if (weight <= 0.0)
+						continue;
+
+					// a target attacked from another land or sea cluster is not a part of the area
+
+					if (target.option != choice.option)
+					{
+						if (triad == TRIAD_SEA && !isSameSeaCluster(centerPosition, target.option->attackPosition))
+							continue;
+
+						if (triad == TRIAD_LAND && !isSameLandCluster(centerPosition, target.option->attackPosition))
+							continue;
+					}
+
+					choice.weights.push_back({&target, weight});
+
+				}
+
+				if (choice.weights.empty())
+					continue;
+
+				MarchValue value = getMarchValue(choice);
+
+				assert(marchRadius > 0.0 || choice.option == nullptr || !targetDamages.at(marchCenter.tile).isNeeded(*choice.option) || fabs(value.gain - getStrikeGain(*choice.option)) < 1e-6);
+
+				if (value.gain <= 0.0)
+					continue;
+
+				// an enemy base needs the vehicles to destroy its garrison and the field units around by their weight: these can join the fight, the garrisons around stay in their bases
+				// an own base needs them for all the enemies around
+
+				if (choice.option == nullptr)
+				{
+					choice.coverage = value.damage / std::max(0.01, value.units);
+				}
+				else
+				{
+					double units = 0.0;
+					double damageSum = 0.0;
+
+					for (MarchWeight const &marchWeight : choice.weights)
+					{
+						MarchTarget const &target = *marchWeight.target;
+
+						if (target.option != choice.option && target.option->attackedTarget->isBase())
+							continue;
+
+						units += marchWeight.weight * target.units;
+						damageSum += marchWeight.weight * target.units * target.option->damage;
+
+					}
+
+					double presence = std::min(1.0, units);
+					double damage = units > 0.0 ? 1.0 - presence * (1.0 - damageSum / units) : 1.0;
+					choice.coverage = damage / std::max(0.01, units);
+					choice.captureCoverage = presence * choice.coverage;
+				}
+
+				marchVehicle.choices.push_back(choice);
+
+			}
+
+		}
+
+		// the vehicles are taken by gain, each takes its part of every enemy and base it counts: one with enough attackers is out for the next vehicles
+		// the gains change only when that happens: a vehicle is valued again when it comes up with an outdated gain
+		// a center all its vehicles together do not cover is dropped, the least filled first, and the vehicles are assigned again
+		// an enemy base needs one more vehicle, able to capture it
+
+		robin_hood::unordered_flat_set<int> droppedMarchCenters;
+
+		auto isMarchCovered = [&](std::vector<MarchChoice const *> const &choices, double requiredCoverage, double &coverage)
+		{
+			coverage = 0.0;
+			double minCaptureCoverage = INF;
+
+			for (MarchChoice const *choice : choices)
+			{
+				coverage += choice->coverage;
+
+				if (choice->canCapture)
+				{
+					minCaptureCoverage = std::min(minCaptureCoverage, choice->captureCoverage);
+				}
+			}
+
+			if (!choices.empty() && marchCenters.at(choices.front()->center).attackTarget != nullptr)
+			{
+				if (minCaptureCoverage == INF)
+					return false;
+
+				coverage -= minCaptureCoverage;
+
+			}
+
+			return coverage >= requiredCoverage;
+
+		};
+
+		auto selectMarchChoice = [&](MarchVehicle &marchVehicle)
+		{
+			marchVehicle.choice = nullptr;
+			marchVehicle.gain = 0.0;
+
+			for (MarchChoice const &choice : marchVehicle.choices)
+			{
+				if (droppedMarchCenters.contains(choice.center))
+					continue;
+
+				MarchValue value = getMarchValue(choice);
+				double gain = value.gain * getCombatTravelTimeCoefficient(value.travelTime) * (1.0 + conf.ai_committedTargetGainMargin * choice.commitment);
+
+				if (gain > marchVehicle.gain)
+				{
+					marchVehicle.choice = &choice;
+					marchVehicle.gain = gain;
+				}
+
+			}
+
+			if (marchVehicle.gain <= getOtherTerminalGain(marchVehicle.vehicleId))
+			{
+				marchVehicle.choice = nullptr;
+			}
+
+		};
+
+		std::vector<std::vector<MarchVehicle const *>> centerVehicles;
+
+		while (true)
+		{
+			marchDamages = initialMarchDamages;
+			centerVehicles.assign(marchCenters.size(), {});
+
+			std::vector<MarchVehicle *> freeVehicles;
+			int version = 0;
+
+			for (MarchVehicle &marchVehicle : marchVehicles)
+			{
+				selectMarchChoice(marchVehicle);
+				marchVehicle.version = version;
+				freeVehicles.push_back(&marchVehicle);
+			}
+
+			while (true)
+			{
+				size_t bestIndex = freeVehicles.size();
+
+				for (size_t index = 0; index < freeVehicles.size(); index++)
+				{
+					if (freeVehicles.at(index)->choice != nullptr && (bestIndex == freeVehicles.size() || freeVehicles.at(index)->gain > freeVehicles.at(bestIndex)->gain))
+					{
+						bestIndex = index;
+					}
+				}
+
+				if (bestIndex == freeVehicles.size())
+					break;
+
+				MarchVehicle &marchVehicle = *freeVehicles.at(bestIndex);
+
+				if (marchVehicle.version < version)
+				{
+					selectMarchChoice(marchVehicle);
+					marchVehicle.version = version;
+					continue;
+				}
+
+				MarchChoice const &choice = *marchVehicle.choice;
+				double units = getMarchValue(choice).units;
+
+				for (MarchWeight const &marchWeight : choice.weights)
+				{
+					MarchTarget const &target = *marchWeight.target;
+					TargetDamage &targetDamage = marchDamages.at(target.index);
+
+					if (!targetDamage.isNeeded(*target.option))
+						continue;
+
+					double share = target.units > 0.0 ? marchWeight.weight * target.units / std::max(1.0, units) : marchWeight.weight / (units + 1.0);
+					targetDamage.take(*target.option, share);
+
+					if (!targetDamage.isNeeded(*target.option))
+					{
+						version++;
+					}
+
+				}
+
+				centerVehicles.at(choice.center).push_back(&marchVehicle);
+				freeVehicles.erase(freeVehicles.begin() + static_cast<std::ptrdiff_t>(bestIndex));
+
+			}
+
+			int leastFilledCenter = -1;
+			double leastCoverage = INF;
+
+			for (int center = 0; center < static_cast<int>(marchCenters.size()); center++)
+			{
+				if (centerVehicles.at(center).empty())
+					continue;
+
+				std::vector<MarchChoice const *> choices;
+
+				for (MarchVehicle const *marchVehicle : centerVehicles.at(center))
+				{
+					choices.push_back(marchVehicle->choice);
+				}
+
+				double coverage;
+
+				if (!isMarchCovered(choices, 1.0, coverage) && coverage < leastCoverage)
+				{
+					leastFilledCenter = center;
+					leastCoverage = coverage;
+				}
+
+			}
+
+			if (leastFilledCenter == -1)
+				break;
+
+			debug("\t%s march dropped vehicles=%d coverage=%4.2f\n", getLocationString(marchCenters.at(leastFilledCenter).tile), static_cast<int>(centerVehicles.at(leastFilledCenter).size()), leastCoverage);
+
+			droppedMarchCenters.insert(leastFilledCenter);
+
+		}
+
+		// the vehicles of an own base go into it
+		// the vehicles of an enemy base gather in one own base, one per triad: the one with the least total way of the group through it, the closest to the target among about equal ones
+		// they march once those gathered cover the garrison of the target and the field units around it together
+		// a vehicle on the road past the gathering base counts as gathered; the farther the group is on the road the less it takes to go on
+		// if there are not enough the vehicles on the road go back to the gathering base; those across the sea hold where they stand
+		// a marching vehicle in reach of the target waits there for the strike
+
+		robin_hood::unordered_flat_map<int, MAP const *> waitingTargetTiles;
+
+		auto addMarchTask = [&](MarchVehicle const &marchVehicle, Task task, char const *marchName)
+		{
+			int vehicleId = marchVehicle.vehicleId;
+			MAP const *centerTile = marchCenters.at(marchVehicle.choice->center).tile;
+
 			task.terminal = true;
-			task.remote = true;
-			task.transit = true;
 
-			addPoolTask(option, task, candidate.gain);
+			if (task.type != TT_HOLD)
+			{
+				task.remote = true;
+				task.transit = true;
+			}
 
-			targetDamage.take(option);
-			approachingVehicleIds.insert(vehicleId);
+			CombatOption marchOption = {vehicleId, nullptr, -1, nullptr, getMarchValue(*marchVehicle.choice).travelTime, 1.0, marchVehicle.gain};
+			marchOption.marchName = marchName;
+			marchOption.marchTile = centerTile;
+			marchOptions.push_back(marchOption);
 
-			debug("\t[%4d] attack task %s -> %s from %s approach gain=%5.2f damage=%4.2f remaining=%5.2f\n", vehicleId, getLocationString(getVehicleMapTile(vehicleId)), getLocationString(option.attackedTarget->tile), getLocationString(option.attackPosition), candidate.gain, option.damage, targetDamage.remaining);
+			addPoolTask(marchOptions.back(), task, marchVehicle.gain);
+
+			debug("\t[%4d] march task %s -> %s at %s %s gain=%5.2f\n", vehicleId, getLocationString(getVehicleMapTile(vehicleId)), getLocationString(centerTile), getLocationString(task.destination), marchName, marchVehicle.gain);
+
+		};
+
+		// a way that does not exist or takes longer counts as this many turns
+
+		double const MAX_MARCH_TIME = 100.0;
+
+		auto getMarchTime = [&](int vehicleId, MAP const *org, MAP const *dst)
+		{
+			return org == dst ? 0.0 : std::min(MAX_MARCH_TIME, getVehicleTravelTime(vehicleId, org, dst));
+		};
+
+		for (int center = 0; center < static_cast<int>(marchCenters.size()); center++)
+		{
+			MarchCenter const &marchCenter = marchCenters.at(center);
+			std::vector<MarchVehicle const *> const &vehicles = centerVehicles.at(center);
+
+			if (vehicles.empty())
+				continue;
+
+			if (marchCenter.attackTarget == nullptr)
+			{
+				for (MarchVehicle const *marchVehicle : vehicles)
+				{
+					addMarchTask(*marchVehicle, Task(marchVehicle->vehicleId, getVehicleMapTile(marchVehicle->vehicleId) == marchCenter.tile ? TT_HOLD : TT_MOVE, marchCenter.tile), "cover");
+				}
+
+				autoplay_journal_march(aiFactionId, getX(marchCenter.tile), getY(marchCenter.tile), true, static_cast<int>(vehicles.size()), 0, 0.0, 0.0, false);
+
+				continue;
+
+			}
+
+			// the gathering base of every triad
+
+			std::array<MAP const *, 3> gatheringTiles = {};
+
+			for (int triad = 0; triad < 3; triad++)
+			{
+				struct GatheringBase
+				{
+					MAP const *tile;
+					double totalTime;
+					double targetTime;
+				};
+
+				std::vector<GatheringBase> gatheringBases;
+				double minTotalTime = INF;
+				int count = 0;
+
+				for (int baseId : aiData.baseIds)
+				{
+					MAP const *baseTile = getBaseMapTile(baseId);
+					GatheringBase gatheringBase = {baseTile, 0.0, 0.0};
+					bool reachable = false;
+					count = 0;
+
+					for (MarchVehicle const *marchVehicle : vehicles)
+					{
+						int vehicleId = marchVehicle->vehicleId;
+
+						if (getVehicle(vehicleId)->triad() != triad)
+							continue;
+
+						count++;
+						double baseTime = getMarchTime(vehicleId, getVehicleMapTile(vehicleId), baseTile);
+						double targetTime = getMarchTime(vehicleId, baseTile, marchCenter.tile);
+
+						reachable = reachable || (baseTime < MAX_MARCH_TIME && targetTime < MAX_MARCH_TIME);
+						gatheringBase.totalTime += baseTime + targetTime;
+						gatheringBase.targetTime += targetTime;
+
+					}
+
+					if (count == 0)
+						break;
+
+					if (!reachable)
+						continue;
+
+					gatheringBases.push_back(gatheringBase);
+					minTotalTime = std::min(minTotalTime, gatheringBase.totalTime);
+
+				}
+
+				double bestTargetTime = INF;
+
+				for (GatheringBase const &gatheringBase : gatheringBases)
+				{
+					// about equal: within a turn per vehicle
+
+					if (gatheringBase.totalTime <= minTotalTime + static_cast<double>(count) && gatheringBase.targetTime < bestTargetTime)
+					{
+						gatheringTiles.at(triad) = gatheringBase.tile;
+						bestTargetTime = gatheringBase.targetTime;
+					}
+				}
+
+			}
+
+			// the vehicles gathered
+
+			std::vector<MarchChoice const *> gatheredChoices;
+			robin_hood::unordered_flat_set<int> gatheredVehicleIds;
+			robin_hood::unordered_flat_set<int> ferriedVehicleIds;
+			double roadCommitment = 0.0;
+
+			for (MarchVehicle const *marchVehicle : vehicles)
+			{
+				int vehicleId = marchVehicle->vehicleId;
+				MAP const *vehicleTile = getVehicleMapTile(vehicleId);
+				MAP const *gatheringTile = gatheringTiles.at(getVehicle(vehicleId)->triad());
+
+				if (gatheringTile != nullptr && vehicleTile != gatheringTile && getMarchTime(vehicleId, vehicleTile, gatheringTile) < MAX_MARCH_TIME)
+				{
+					if (isBaseAt(vehicleTile) || getMarchTime(vehicleId, vehicleTile, marchCenter.tile) > getMarchTime(vehicleId, gatheringTile, marchCenter.tile))
+						continue;
+
+					roadCommitment = std::max(roadCommitment, marchVehicle->choice->commitment);
+
+				}
+
+				gatheredChoices.push_back(marchVehicle->choice);
+				gatheredVehicleIds.insert(vehicleId);
+
+				if (getVehicle(vehicleId)->triad() == TRIAD_LAND && (getVehicleTransportId(vehicleId) != -1 || aiData.getVehicleTileInfo(vehicleId).ocean) && !isBaseAt(vehicleTile))
+				{
+					ferriedVehicleIds.insert(vehicleId);
+				}
+
+			}
+
+			double requiredCoverage = 1.0 - (1.0 - conf.ai_march_commitment) * roadCommitment;
+			double coverage = 0.0;
+			bool march = isMarchCovered(gatheredChoices, requiredCoverage, coverage);
+
+			autoplay_journal_march(aiFactionId, getX(marchCenter.tile), getY(marchCenter.tile), false, static_cast<int>(vehicles.size()), static_cast<int>(gatheredChoices.size()), coverage, requiredCoverage, march);
+
+			debug("\t%s march vehicles=%d gathered=%d coverage=%4.2f required=%4.2f\n", getLocationString(marchCenter.tile), static_cast<int>(vehicles.size()), static_cast<int>(gatheredChoices.size()), coverage, requiredCoverage);
+
+			for (MarchVehicle const *marchVehicle : vehicles)
+			{
+				int vehicleId = marchVehicle->vehicleId;
+				MAP const *vehicleTile = getVehicleMapTile(vehicleId);
+				MAP const *gatheringTile = gatheringTiles.at(getVehicle(vehicleId)->triad());
+				CombatOption const &option = *marchVehicle->choice->option;
+
+				waitingTargetTiles.emplace(vehicleId, marchCenter.tile);
+
+				// a vehicle on the water is carried on
+
+				if ((march && gatheredVehicleIds.contains(vehicleId)) || ferriedVehicleIds.contains(vehicleId))
+				{
+					if (option.exact)
+					{
+						addMarchTask(*marchVehicle, Task(vehicleId, TT_HOLD, vehicleTile), "wait");
+					}
+					else
+					{
+						addMarchTask(*marchVehicle, Task(vehicleId, TT_MOVE, option.attackPosition), "march");
+					}
+				}
+				else
+				{
+					bool acrossSea = gatheringTile != nullptr && getVehicle(vehicleId)->triad() == TRIAD_LAND && gatheredVehicleIds.contains(vehicleId) && !isSameLandCluster(vehicleTile, gatheringTile);
+
+					if (gatheringTile == nullptr || vehicleTile == gatheringTile || acrossSea)
+					{
+						addMarchTask(*marchVehicle, Task(vehicleId, TT_HOLD, vehicleTile), "gather");
+					}
+					else
+					{
+						addMarchTask(*marchVehicle, Task(vehicleId, TT_MOVE, gatheringTile), "gather");
+					}
+				}
+
+			}
+
+		}
+
+		// the other attacks this turn: all are tasks, made at execution only if they pay against the defender they meet
+		// they come after the planned attack of the vehicle and before an approach or a pod or repair task below them
+
+		for (auto &[vehicleId, candidates] : vehicleCandidates)
+		{
+			auto strikeIterator = strikeAssignments.find(vehicleId);
+			MAP const *strikeTargetTile = strikeIterator == strikeAssignments.end() ? nullptr : strikeIterator->second->option->attackedTarget->tile;
+
+			for (Candidate const &candidate : candidates)
+			{
+				CombatOption const &option = *candidate.option;
+
+				if (!option.exact)
+					continue;
+
+				if (option.attackedTarget->tile == strikeTargetTile)
+					continue;
+
+				// a waiting vehicle does not attack the target it waits for before the others come, a bombardment risks nothing
+
+				auto waitingIterator = waitingTargetTiles.find(vehicleId);
+
+				if (waitingIterator != waitingTargetTiles.end() && waitingIterator->second == option.attackedTarget->tile && !option.bombardment)
+					continue;
+
+				Task task(vehicleId, option.attackTaskType, option.attackPosition, option.attackedTarget->tile);
+				task.killValue = option.killValue;
+				task.ownValue = option.ownValue;
+				task.effectCoefficient = option.effectCoefficient;
+
+				// the retaliation the attack adds: the attacker ends at the attack position (a capturer in the captured base) instead of where it stands,
+				// a destroying attack leaves its target out of the attackers next turn; a missile is gone and a bombardment destroys nothing
+
+				if (!getVehicle(vehicleId)->is_missile())
+				{
+					bool capture = option.attackedTarget->getStack() == nullptr;
+					MAP const *endTile = capture ? option.attackedTarget->tile : option.attackPosition;
+					MAP const *destroyedTile = capture || option.bombardment ? nullptr : option.attackedTarget->tile;
+					task.retaliationLoss = retaliationField.getLoss(vehicleId, endTile, destroyedTile) - retaliationField.getLoss(vehicleId, getVehicleMapTile(vehicleId));
+				}
+
+				addPoolTask(option, task, candidate.gain);
+
+				debug("\t[%4d] attack task %s -> %s from %s exact gain=%5.2f\n", vehicleId, getLocationString(getVehicleMapTile(vehicleId)), getLocationString(option.attackedTarget->tile), getLocationString(option.attackPosition), candidate.gain);
+
+			}
 
 		}
 
@@ -1423,6 +2737,10 @@ void assignCombatVehicles()
 
 	for (int vehicleId : aiData.combatVehicleIds)
 	{
+		// the target remembered is that of the terminal task
+
+		MAP const *target = nullptr;
+
 		while (hasTask(vehicleId))
 		{
 			std::vector<Task> &tasks = getTaskHeap(vehicleId).tasks;
@@ -1459,6 +2777,7 @@ void assignCombatVehicles()
 				if (task.terminal && task.priority == terminalPriority)
 				{
 					occupied = true;
+					target = task.target;
 				}
 			}
 
@@ -1485,6 +2804,7 @@ void assignCombatVehicles()
 				}
 
 				occupied = true;
+				target = task.target;
 
 			}
 
@@ -1536,6 +2856,13 @@ void assignCombatVehicles()
 			deleteVehicleTasks(vehicleId);
 		}
 
+		// a defender keeps its location
+
+		if (!defenderVehicleIds.contains(vehicleId))
+		{
+			aiData.vehicleTargets[Vehs[vehicleId].pad_0] = target;
+		}
+
 	}
 
 	// the best task of every other vehicle is what it tries first
@@ -1547,6 +2874,7 @@ void assignCombatVehicles()
 			continue;
 
 		MAP const *destination =
+			option->marchTile != nullptr ? option->marchTile :
 			option->podRequest != nullptr ? option->podRequest->tile :
 			option->repairTile != nullptr ? option->repairTile :
 			option->attackedTarget->tile
@@ -1554,7 +2882,7 @@ void assignCombatVehicles()
 
 		autoplay_journal_assignment
 		(
-			option->podRequest != nullptr ? "pod" : option->repairTile != nullptr ? "repair" : option->attackedTarget->getStack() == nullptr ? "capture" : "attack"
+			option->marchTile != nullptr ? option->marchName : option->podRequest != nullptr ? "pod" : option->repairTile != nullptr ? "repair" : plannedVehicleIds.contains(vehicleId) ? "strike" : option->attackedTarget->getStack() == nullptr ? "capture" : "attack"
 			, vehicleId, getX(destination), getY(destination), poolTopGains.at(vehicleId), option->travelTime
 		);
 
@@ -1643,5 +2971,179 @@ void aiEnemyMoveCombatVehicles()
 
 	}
 	
+}
+
+robin_hood::unordered_flat_map<int, MAP const *> getCombatVehicleTiles(int factionId)
+{
+	robin_hood::unordered_flat_map<int, MAP const *> vehicleTiles;
+
+	for (int vehicleId = 0; vehicleId < *VehCount; vehicleId++)
+	{
+		VEH *vehicle = getVehicle(vehicleId);
+
+		if (vehicle->faction_id != factionId || !isCombatVehicle(vehicleId) || isVehicleOnTransport(vehicleId))
+			continue;
+
+		vehicleTiles.emplace(vehicleId, getVehicleMapTile(vehicleId));
+
+	}
+
+	return vehicleTiles;
+
+}
+
+bool isRetaliationExposed(int factionId, MAP const *tile)
+{
+	// an own base, or a bunker on whatever land
+
+	return map_has_item(tile, BIT_BASE_IN_TILE) ? tile->owner != factionId : !map_has_item(tile, BIT_BUNKER);
+}
+
+/*
+Counts, per hostile vehicle, the exposed vehicles of the faction it can attack next turn from where they end this turn.
+A vehicle counts once per hostile vehicle, whatever the ways it can be attacked.
+*/
+void RetaliationField::build(int _factionId, robin_hood::unordered_flat_map<int, MAP const *> const &endTiles, robin_hood::unordered_flat_set<MAP const *> const &_destroyedTiles)
+{
+	factionId = _factionId;
+	destroyedTiles = _destroyedTiles;
+	exposedVehicleCounts.clear();
+
+	robin_hood::unordered_flat_set<int> attackerPad0s;
+
+	for (auto const &[vehicleId, tile] : endTiles)
+	{
+		if (!isRetaliationExposed(factionId, tile))
+			continue;
+
+		attackerPad0s.clear();
+
+		for (PotentialAttack const &potentialAttack : aiData.getTileInfo(tile).potentialAttacks)
+		{
+			attackerPad0s.insert(potentialAttack.vehiclePad0);
+		}
+
+		for (int pad0 : attackerPad0s)
+		{
+			exposedVehicleCounts[pad0]++;
+		}
+
+	}
+
+}
+
+/*
+The chance that the vehicle is destroyed next turn on the tile by the hostile vehicles that can attack it there.
+Every hostile vehicle counts, wherever it stands, except the ones on the destroyed tiles: its reach ignores the obstacles.
+Its attack falls on the vehicle with the share: one over the exposed vehicles it can attack.
+- A bombardment (an artillery attack on a vehicle that is not artillery) is made whenever it falls on the vehicle.
+  Its damage relative to the full health is the combat effect, the morale of both sides applied; the bombardments add up to the damage limit of the tile.
+  Where the limit reaches zero health (sea, air) the damage destroys the vehicle in proportion to its health.
+- A melee attack or an artillery duel is made with the chance to win and wins with it: share * p * p destroys the vehicle.
+  The hasty attacker is weakened in proportion. The vehicle defends with the health the bombardments leave.
+The damage of a lost fight is not counted: a damaged vehicle that survives is expected to retreat and repair.
+*/
+double RetaliationField::getLossProbability(int vehicleId, MAP const *tile, MAP const *destroyedTile) const
+{
+	if (tile == nullptr)
+		return 0.0;
+
+	VEH &vehicle = Vehs[vehicleId];
+	bool artillery = can_arty(vehicle.unit_id, true);
+	double health = getVehicleRelativeHealth(vehicleId);
+
+	if (health <= 0.0)
+		return 1.0;
+
+	struct DirectAttack
+	{
+		// the combat effect against the vehicle at full health
+		double effect;
+		double share;
+	};
+
+	std::vector<DirectAttack> directAttacks;
+	double bombardmentDamage = 0.0;
+
+	for (PotentialAttack const &potentialAttack : aiData.getTileInfo(tile).potentialAttacks)
+	{
+		int enemyVehicleId = getVehicleIdByPad0(potentialAttack.vehiclePad0);
+
+		if (enemyVehicleId < 0)
+			continue;
+
+		MAP *enemyTile = getVehicleMapTile(enemyVehicleId);
+
+		if (enemyTile == destroyedTile || destroyedTiles.contains(enemyTile))
+			continue;
+
+		VEH &enemyVehicle = Vehs[enemyVehicleId];
+
+		if (!countGarrisons && enemyTile->is_base_or_bunker() && enemyTile->owner == enemyVehicle.faction_id)
+			continue;
+
+		if (!countBombardments && potentialAttack.engagementMode == EM_ARTILLERY && !artillery)
+			continue;
+
+		auto countIterator = exposedVehicleCounts.find(potentialAttack.vehiclePad0);
+		double share = 1.0 / static_cast<double>(countIterator == exposedVehicleCounts.end() ? 1 : std::max(1, countIterator->second));
+
+		double unitEffect = aiData.combatEffectTable.getUnitCombatEffect(enemyVehicle.faction_id, enemyVehicle.unit_id, vehicle.faction_id, vehicle.unit_id, potentialAttack.engagementMode, enemyTile, tile);
+
+		if (potentialAttack.engagementMode == EM_ARTILLERY && !artillery)
+		{
+			bombardmentDamage += share * unitEffect * getVehicleBombardmentStrenghtMultiplier(enemyVehicleId) / getVehicleBombardmentStrenghtMultiplier(vehicleId);
+		}
+		else
+		{
+			double effect = unitEffect * getVehicleStrenghtMultiplier(enemyVehicleId) * potentialAttack.hastyCoefficient / getVehicleMoraleMultiplier(vehicleId);
+			directAttacks.push_back({effect, share});
+		}
+
+	}
+
+	// the bombardments: the damage up to the limit of the tile, destroying where the limit reaches zero health
+
+	double bombardmentLimit = getVehicleRemainingBombardmentDamage(vehicleId, tile);
+	double bombardmentDestruction = bombardmentLimit >= health - 1e-9 ? std::min(1.0, bombardmentDamage / health) : 0.0;
+	double remainingHealth = health - std::min(bombardmentDamage, bombardmentLimit);
+
+	if (bombardmentDestruction >= 1.0 || remainingHealth <= 0.0)
+		return 1.0;
+
+	// the melee attacks and the artillery duels against the health left
+
+	double survivalProbability = 1.0 - bombardmentDestruction;
+
+	for (DirectAttack const &directAttack : directAttacks)
+	{
+		double winningProbability = getWinningProbability(directAttack.effect / remainingHealth);
+		survivalProbability *= 1.0 - directAttack.share * winningProbability * winningProbability;
+	}
+
+	return 1.0 - survivalProbability;
+
+}
+
+double RetaliationField::getLoss(int vehicleId, MAP const *tile, MAP const *destroyedTile) const
+{
+	if (tile == nullptr || !isRetaliationExposed(factionId, tile))
+		return 0.0;
+
+	return getVehicleDestructionGain(vehicleId) * getLossProbability(vehicleId, tile, destroyedTile);
+
+}
+
+double RetaliationField::getTotalLoss(robin_hood::unordered_flat_map<int, MAP const *> const &endTiles) const
+{
+	double totalLoss = 0.0;
+
+	for (auto const &[vehicleId, tile] : endTiles)
+	{
+		totalLoss += getLoss(vehicleId, tile);
+	}
+
+	return totalLoss;
+
 }
 

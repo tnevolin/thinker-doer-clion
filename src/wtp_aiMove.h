@@ -46,6 +46,7 @@ void fixUndesiredTransportPickup();
 int enemyMoveVehicle(int vehicleId);
 bool transitVehicle(Task  task);
 bool transitLandVehicle(Task  task);
+bool isFerryNeeded(int vehicleId, MAP const *destination);
 void balanceVehicleSupport();
 int aiEnemyMove(int vehicleId);
 MAP *getNearestFriendlyBase(int vehicleId);

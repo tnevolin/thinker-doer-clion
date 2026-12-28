@@ -2352,26 +2352,6 @@ void patch_vehicle_boom()
 	
 }
 
-/*
-Disables transport to pick not boarded vehicles.
-*/
-void patch_transport_pick_everybody()
-{
-	// [WTP] currently NOT EFFECTIVE.
-	// order_veh (veh_action.cpp) was decompiled by Thinker and its call to stack_veh
-	// at this address was tentatively routed through modified_stack_veh_disable_transport_pick_everybody
-	// during the merge sweep, but which of the several stack_veh call sites in order_veh
-	// actually corresponds to 0x5980AE could not be confirmed against the disassembly with
-	// confidence, so the interception was reverted back to plain stack_veh(veh_id, 1).
-	// This write_call patch is registered but has no effect since 0x5980AE now lies inside
-	// order_veh's own decompiled C++ body (the original call instruction no longer exists
-	// in the compiled binary). Needs proper investigation to find the correct call site (or
-	// confirm the original behavior is otherwise preserved) before re-enabling.
-   	write_call(0x005980AE, static_cast<int>(reinterpret_cast<uintptr_t>(modified_stack_veh_disable_transport_pick_everybody)));
-
-}
-
-
 void patch_disable_alien_ranged_from_transport()
 {
    	write_call(0x0056B65E, static_cast<int>(reinterpret_cast<uintptr_t>(modified_alien_move)));
@@ -3206,8 +3186,6 @@ void patch_setup_wtp(Config* cf)
 	patch_base_attack();
 	
 	patch_vehicle_boom();
-	
-	patch_transport_pick_everybody();
 	
 	patch_disable_alien_ranged_from_transport();
 	

@@ -200,6 +200,7 @@ void Data::clear()
 	transportControl.clear();
 	tasks.clear();
 	taskedVehiclePad0s.clear();
+	vehicleTargets.clear();
 
 }
 
@@ -1899,17 +1900,21 @@ bool DefendData::isDefenderVehicleExist(int vehicleId)
 }
 
 /*
-The attacker scale of the reserved mark: the attacker counts are already at the required mark, the reserve is a share of it.
+The attacker scales of the marks: the ends of the tolerance band around the threat.
 */
-static double getReserveScale()
+static double getLowMarkScale()
 {
-	return 1.0 + std::max(0.0, conf.ai_base_defense_reserve);
+	return 1.0 - std::min(1.0, std::max(0.0, conf.ai_base_defense_band));
+}
+static double getHighMarkScale()
+{
+	return 1.0 + std::max(0.0, conf.ai_base_defense_band);
 }
 
 /*
 Defenders are sufficient if they survive the attack or there is no attack.
 Attackers that cannot attack any defender are not a threat.
-The plan is sufficient at the reserved mark.
+The plan is sufficient at the high mark.
 */
 bool DefendData::isSufficient()
 {
@@ -1918,7 +1923,7 @@ bool DefendData::isSufficient()
 }
 
 /*
-Same for the present defense: the defenders standing at the location, at the required mark.
+Same for the present defense: the defenders standing at the location, at the low mark.
 */
 bool DefendData::isPresentSufficient()
 {
@@ -1927,7 +1932,7 @@ bool DefendData::isPresentSufficient()
 }
 
 /*
-Same for the production view at the reserved mark: the assigned defenders that arrive within PRODUCTION_ARRIVAL_TIME.
+Same for the production view at the low mark: the assigned defenders that arrive within PRODUCTION_ARRIVAL_TIME.
 */
 bool DefendData::isProductionSufficient()
 {
@@ -1955,8 +1960,7 @@ double DefendData::getPresentThreatMultiple()
 		{
 			attacker.count *= multiple;
 		}
-		scaled.invalidate();
-		return scaled.isPresentSufficient();
+		return scaled.isOutcomeSufficient(scaled.simulate(nullptr, -1, 0.0));
 	};
 
 	double low = 0.0;
@@ -1996,7 +2000,7 @@ Same, but only defenders that are at the location or arrive within the given tim
 */
 bool DefendData::isSufficientWithin(double maxArrivalTime)
 {
-	DefendOutcome outcome = this->simulate(nullptr, -1, maxArrivalTime);
+	DefendOutcome outcome = this->simulate(nullptr, -1, maxArrivalTime, getLowMarkScale());
 
 	return this->isOutcomeSufficient(outcome);
 
@@ -2063,7 +2067,7 @@ double DefendData::getVehicleEfficiency(int vehicleId)
 
 	if (exists)
 	{
-		DefendOutcome outcomeWithout = this->simulate(nullptr, vehicleId, DBL_MAX, getReserveScale());
+		DefendOutcome outcomeWithout = this->simulate(nullptr, vehicleId, DBL_MAX, getHighMarkScale());
 
 		if (!outcomeWithout.finished)
 			return 0.0;
@@ -2073,7 +2077,7 @@ double DefendData::getVehicleEfficiency(int vehicleId)
 	}
 
 	DefendDataDefender candidate = this->createVehicleDefender(vehicleId);
-	DefendOutcome outcomeWith = this->simulate(&candidate, exists ? vehicleId : -1, DBL_MAX, getReserveScale());
+	DefendOutcome outcomeWith = this->simulate(&candidate, exists ? vehicleId : -1, DBL_MAX, getHighMarkScale());
 
 	if (!outcomeWith.finished)
 		return 0.0;
@@ -2084,8 +2088,8 @@ double DefendData::getVehicleEfficiency(int vehicleId)
 
 /*
 Efficiency of a hypothetical healthy unit with the given morale multiplier, a unit to be built.
-It is added to the production view at the reserved mark: a defender arriving later does not count, so a location covered only by a far defender keeps asking for one.
-Zero if the production view is sufficient at the reserved mark.
+It is added to the production view at the high mark: a defender arriving later does not count, so a location covered only by a far defender keeps asking for one.
+Zero if the production view is sufficient at the low mark.
 */
 double DefendData::getUnitEfficiency(int factionId, int unitId, double morale)
 {
@@ -2098,7 +2102,7 @@ double DefendData::getUnitEfficiency(int factionId, int unitId, double morale)
 		return iterator->second;
 
 	DefendDataDefender candidate = this->createUnitDefender(factionId, unitId, morale);
-	DefendOutcome outcomeWith = this->simulate(&candidate, -1, PRODUCTION_ARRIVAL_TIME, getReserveScale());
+	DefendOutcome outcomeWith = this->simulate(&candidate, -1, PRODUCTION_ARRIVAL_TIME, getHighMarkScale());
 
 	double efficiency = outcomeWith.finished ? computeDefendEfficiency(outcomeWith, this->productionAttackerPowerLost) : 0.0;
 
@@ -2182,7 +2186,7 @@ void DefendData::compute()
 	if (this->computed)
 		return;
 
-	DefendOutcome outcome = this->simulate(nullptr, -1, DBL_MAX, getReserveScale());
+	DefendOutcome outcome = this->simulate(nullptr, -1, DBL_MAX, getHighMarkScale());
 
 	this->computed = true;
 	this->attackerPowerLost = outcome.attackerPowerLost;
@@ -2203,7 +2207,7 @@ void DefendData::computePresent()
 	if (this->presentComputed)
 		return;
 
-	DefendOutcome outcome = this->simulate(nullptr, -1, 0.0);
+	DefendOutcome outcome = this->simulate(nullptr, -1, 0.0, getLowMarkScale());
 
 	this->presentComputed = true;
 	this->presentAttackerPowerLost = outcome.attackerPowerLost;
@@ -2224,12 +2228,15 @@ void DefendData::computeProduction()
 	if (this->productionComputed)
 		return;
 
-	DefendOutcome outcome = this->simulate(nullptr, -1, PRODUCTION_ARRIVAL_TIME, getReserveScale());
+	// the low mark tells whether to build, the high mark is what to build for
+
+	DefendOutcome outcome = this->simulate(nullptr, -1, PRODUCTION_ARRIVAL_TIME, getLowMarkScale());
+	DefendOutcome highMarkOutcome = this->simulate(nullptr, -1, PRODUCTION_ARRIVAL_TIME, getHighMarkScale());
 
 	this->productionComputed = true;
-	this->productionAttackerPowerLost = outcome.attackerPowerLost;
+	this->productionAttackerPowerLost = highMarkOutcome.attackerPowerLost;
 
-	if (!outcome.finished)
+	if (!outcome.finished || !highMarkOutcome.finished)
 	{
 		debug("ERROR: DefendData::computeProduction did not finish.\n");
 		this->productionSufficient = false;
@@ -2242,7 +2249,7 @@ void DefendData::computeProduction()
 
 /*
 Simulates the attack on defenders, optionally with one more candidate defender or without one of the defender vehicles.
-The attacker counts are scaled by the attacker scale: 1 for the required mark, the reserve scale for the reserved mark.
+The attacker counts are scaled by the attacker scale: 1 for the threat itself, the mark scales for the marks.
 Works on copies: attackers and defenders are not changed.
 
 Strength model: damage is linear in strength, so attacker power and defender power (count * morale * health)
@@ -3082,7 +3089,9 @@ double AttackTarget::getGain() const
 }
 
 /*
-The defenders the attackers are to destroy, with the margin for the randomness of the combat: N + margin * sqrt(N).
+The defenders the attackers are to destroy: all of them.
+A vehicle attacks once per turn and keeps the health left after a won fight, so it takes about 1.5 equal attackers to destroy one defender.
+The damage an attack is credited with accounts for that: it needs no safety margin on top.
 An empty base needs a single capturer; a guarded one needs none: it is captured only by a vehicle that can do it this turn.
 */
 double AttackTarget::getRequiredDamage() const
@@ -3092,9 +3101,21 @@ double AttackTarget::getRequiredDamage() const
 	if (stack == nullptr)
 		return this->guarded ? 0.0 : 1.0;
 
-	double defenders = static_cast<double>(stack->vehiclePad0s.size());
+	return static_cast<double>(stack->vehiclePad0s.size());
 
-	return defenders + conf.ai_combat_kill_margin * sqrt(defenders);
+}
+
+double AttackTarget::getCaptureSlots() const
+{
+	return this->getStack() != nullptr && this->getCaptureGain() > 0.0 ? 1.0 : 0.0;
+}
+
+double AttackTarget::getBaseShare() const
+{
+	EnemyStackInfo *stack = this->getStack();
+	double baseValue = conf.ai_combat_attack_priority_base * std::max(0.0, this->getCaptureGain());
+
+	return stack == nullptr ? baseValue : baseValue / (static_cast<double>(stack->vehiclePad0s.size()) + this->getCaptureSlots());
 
 }
 
@@ -3255,7 +3276,7 @@ double getVehicleDestructionGain(int vehicleId)
 	
 	vehicleDestructionGain *= 1.00 + conf.ai_combat_damage_destruction_value_coefficient * getVehicleRelativeDamage(vehicleId);
 	
-	// increase destruction gain for combat vehicle close to player base
+	// destruction gain is discounted by the travel time to the player base
 	
 	if (isHostile(aiFactionId, vehicle.faction_id))
 	{
@@ -3267,6 +3288,13 @@ double getVehicleDestructionGain(int vehicleId)
 		double travelTimeCoefficient = getBaseThreatTravelTimeCoefficient(travelTime);
 		
 		vehicleDestructionGain *= travelTimeCoefficient;
+		
+		// destroying a combat vehicle close to player base also prevents its attacks there
+		
+		if (isCombatVehicle(vehicleId))
+		{
+			vehicleDestructionGain *= 1.0 + conf.ai_base_threat_kill_weight * getBaseThreatApproachCoefficient(travelTime);
+		}
 		
 	}
 	
@@ -3366,6 +3394,16 @@ MAP *getClosestPod(int vehicleId)
 	
 	for (MAP *tile : aiData.pods)
 	{
+		// pods in nobody's, own or allied territory
+		
+		if (!isFriendlyTerritory(aiFactionId, tile))
+			continue;
+		
+		// a ship does not enter land: a pod ashore is not for it
+		
+		if (getVehicle(vehicleId)->triad() == TRIAD_SEA && !is_ocean(tile))
+			continue;
+		
 		// reachable
 		
 		if (!isVehicleDestinationReachable(vehicleId, tile))
@@ -3570,7 +3608,7 @@ The time is fractional and counts from the next move: what the vehicle reaches t
 */
 double getCombatTravelTimeCoefficient(double travelTime)
 {
-	return getExponentialCoefficient(conf.ai_combat_travel_time_scale, std::max(0.0, travelTime - 1.0));
+	return getExponentialCoefficient(conf.ai_combat_travel_time_scale, std::max(0.0, travelTime - 1.0)) * getTravelRiskCoefficient(travelTime);
 }
 
 /*
@@ -3598,7 +3636,76 @@ Steeper than the combat discount: a defender is wanted near the place it protect
 */
 double getDefenseTravelTimeCoefficient(double travelTime)
 {
-	return getExponentialCoefficient(conf.ai_defense_travel_time_scale, std::max(0.0, travelTime - 1.0));
+	return getExponentialCoefficient(conf.ai_defense_travel_time_scale, std::max(0.0, travelTime - 1.0)) * getTravelRiskCoefficient(travelTime);
+}
+
+/*
+The chance that a trip of this length is carried through: the longer it takes the more likely the target becomes obsolete or the vehicle is needed elsewhere.
+What the vehicle reaches this turn carries no risk.
+*/
+double getTravelRiskCoefficient(double travelTime)
+{
+	return getExponentialCoefficient(conf.ai_travel_risk_time_scale, std::max(0.0, travelTime - 1.0));
+}
+
+/*
+Collects the vehicles of other factions that compete with us for the pods (pod popping vehicles) or for the base sites (colonies).
+*/
+std::vector<int> getRivalVehicleIds(bool baseSite)
+{
+	std::vector<int> rivalVehicleIds;
+
+	for (int vehicleId = 0; vehicleId < *VehCount; vehicleId++)
+	{
+		int factionId = Vehs[vehicleId].faction_id;
+
+		if (factionId == 0 || factionId == aiFactionId)
+			continue;
+
+		if (!(baseSite ? isColonyVehicle(vehicleId) : isPodPoppingVehicle(vehicleId)))
+			continue;
+
+		if (getVehicleSpeed(vehicleId) <= 0)
+			continue;
+
+		rivalVehicleIds.push_back(vehicleId);
+
+	}
+
+	return rivalVehicleIds;
+
+}
+
+/*
+The travel time of the closest rival to the tile.
+*/
+double getRivalTravelTime(std::vector<int> const &rivalVehicleIds, MAP const *tile)
+{
+	bool ocean = aiData.getTileInfo(tile).ocean;
+	double rivalTravelTime = INF;
+
+	for (int vehicleId : rivalVehicleIds)
+	{
+		// vehicle of the tile surface
+
+		if ((Vehs[vehicleId].triad() == TRIAD_SEA) != ocean)
+			continue;
+
+		rivalTravelTime = std::min(rivalTravelTime, getVehicleApproachTime(vehicleId, tile));
+
+	}
+
+	return rivalTravelTime;
+
+}
+
+/*
+We are not sure to get to the pod or to the base site before the closest rival.
+What we reach this turn cannot be taken before us.
+*/
+bool isRaceLost(double travelTime, double rivalTravelTime)
+{
+	return travelTime > 1.0 && rivalTravelTime != INF && travelTime > conf.ai_race_travel_time_ratio * rivalTravelTime;
 }
 
 double getStatisticalBaseSize(double age)
@@ -4757,11 +4864,19 @@ double getBaseIncome(int baseId, ResourceWeights const &weights)
 
 /**
 Computes average base citizen income before unit support is subtracted.
+The base square yields without a citizen, so its share of the intake is not part of what the citizens are worth.
 */
 double getBaseCitizenIncome(int baseId)
 {
 	BASE *base = getBase(baseId);
-	return getBaseIncome(baseId) / static_cast<double>(base->pop_size);
+	ResourceYield baseSquareYield = getTileResourceYield(getBaseMapTile(baseId), baseId);
+	
+	auto getCitizenShare = [](double baseSquareIntake, double intake) { return intake <= 0.0 ? 0.0 : std::clamp(1.0 - baseSquareIntake / intake, 0.0, 1.0); };
+	double mineralIncome = base->mineral_intake_2 * getCitizenShare(baseSquareYield.mineral, base->mineral_intake);
+	double energyIncome = (base->economy_total + base->labs_total) * getCitizenShare(baseSquareYield.energy, base->energy_intake);
+	
+	return getResourceScore(mineralIncome, energyIncome) / static_cast<double>(base->pop_size);
+	
 }
 
 /**
@@ -4908,30 +5023,34 @@ double getBaseGain(int  baseId)
 }
 
 /**
-Computes base value.
-Base gain + SP values.
+Computes strategic base value: what keeping or losing the base is worth, as a gain.
+It is built on what the base has accumulated: citizens, facilities and projects.
+The yield is not a part of it: it jumps when workers are relocated.
 */
 double getBaseValue(int  baseId)
 {
-	// base gain
+	BASE *base = getBase(baseId);
 	
-	double baseGain = getBaseGain(baseId);
+	// invested minerals
+	// facilities granted by projects are not counted: they were not built here
 	
-	// SP value
+	double mineralCost = 0.0;
 	
-	double spValue = 0.0;
-	
-	for (int spFacilityId = SP_ID_First; spFacilityId <= SP_ID_Last; spFacilityId++)
+	for (int facilityId = 1; facilityId <= Fac_ID_Last; facilityId++)
 	{
-		if (isBaseHasFacility(baseId, spFacilityId))
+		if (has_fac_built(static_cast<FacilityId>(facilityId), baseId))
 		{
-			double spCost = Rules->mineral_cost_multi * getFacility(spFacilityId)->cost;
-			spValue += getGainBonus(spCost);
+			mineralCost += Rules->mineral_cost_multi * getFacility(facilityId)->cost;
 		}
 		
 	}
 	
-	return baseGain + spValue;
+	for (int projectFacilityId : getBaseProjects(baseId))
+	{
+		mineralCost += PROJECT_VALUE_MULTIPLIER * Rules->mineral_cost_multi * getFacility(projectFacilityId)->cost;
+	}
+	
+	return BASE_VALUE_CONSTANT + BASE_VALUE_CITIZEN * base->pop_size + getGainBonus(getResourceScore(mineralCost, 0.0));
 	
 }
 
@@ -5016,90 +5135,6 @@ CombatStrength getMeleeAttackCombatStrength(int vehicleId)
 	}
 	
 	return combatStrength;
-	
-}
-
-/**
-Engine sometimes forgets to assign vehicle to transport.
-This function ensures land units at sea are assigned to transport.
-*/
-void assignVehiclesToTransports()
-{
-	debug("assignVehiclesToTransports - %s\n", aiMFaction->noun_faction);
-	
-	std::vector<int> orphanPassengerIds;
-	
-	for (int vehicleId = 0; vehicleId < *VehCount; vehicleId++)
-	{
-		VEH *vehicle = getVehicle(vehicleId);
-		MAP *vehicleTile = getVehicleMapTile(vehicleId);
-		
-		// player faction
-		
-		if (vehicle->faction_id != aiFactionId)
-			continue;
-		
-		// land unit
-		
-		if (vehicle->triad() != TRIAD_LAND)
-			continue;
-		
-		// at sea and not at base
-		
-		if (!(is_ocean(vehicleTile) && !map_has_item(vehicleTile, BIT_BASE_IN_TILE)))
-			continue;
-		
-		// not assigned to transport
-		
-		if (getVehicleTransportId(vehicleId) != -1)
-			continue;
-		
-		debug("\t[%4d] %s\n", vehicleId, getLocationString(vehicleTile));
-		
-		// find available sea transport at this location and assign vehicle to it
-		
-		int transportId = -1;
-		
-		for (int stackVechileId : getStackVehicleIds(vehicleId))
-		{
-			// sea transport
-			
-			if (!isSeaTransportVehicle(stackVechileId))
-				continue;
-			
-			// has capacity
-			
-			if (!isTransportHasCapacity(stackVechileId))
-				continue;
-			
-			// select available transport
-			
-			transportId = stackVechileId;
-			break;
-			
-		}
-		
-		// assign vehicle to selected transport or kill vehicle if no available transport
-		
-		if (transportId != -1)
-		{
-			board(vehicleId, transportId);
-			debug("\t\tassigned to transport: [%4d]\n", transportId);
-		}
-		else
-		{
-			orphanPassengerIds.push_back(vehicleId);
-			debug("\t\tkilled\n");
-		}
-		
-	}
-	
-	std::sort(orphanPassengerIds.begin(), orphanPassengerIds.end(), std::greater<int>());
-	
-	for (int orphanPassengerId : orphanPassengerIds)
-	{
-		killVehicle(orphanPassengerId);
-	}
 	
 }
 
@@ -5955,7 +5990,7 @@ double getAssignedTaskProtectDefendGain(int vehicleId)
 		return 0.0;
 	}
 	
-	double protectGain = aiData.factionInfos.at(aiFactionId).averageBaseGain * combatData->getProtectorContribution(vehicleId);
+	double protectGain = aiData.factionInfos.at(aiFactionId).averageBaseValue * combatData->getProtectorContribution(vehicleId);
 	return protectGain;
 	
 }

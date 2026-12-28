@@ -29,18 +29,10 @@ double landColonyGain;
 double globalColonyDemand;
 double baseColonyDemandMultiplier;
 
-// territory coverage by colonies: all colonies on the map, map tiles not owned by anyone by region, and the average territory of a base
+// room for new bases: colonies of other factions, and the sites where this faction can still place bases next to each other
 
-struct RegionTerritory
-{
-	MAP *tile;
-	bool ocean;
-	int unownedTileCount;
-};
-
-std::vector<int> colonyVehicleIds;
-robin_hood::unordered_flat_map<int, RegionTerritory> regionTerritories;
-double averageBaseTerritory = 0.0;
+std::vector<int> foreignColonyVehicleIds;
+std::vector<MAP *> freeBaseSites;
 
 int bestFormerChassisIds[3];
 int bestFormerSpeeds[3];
@@ -316,62 +308,52 @@ void evaluateGlobalColonyDemand()
 }
 
 /**
-Collects data to estimate how much of the remaining territory the colonies on the map are going to cover:
-all colonies of all factions, map tiles not owned by anyone and the average territory of a base.
-Exact destinations of colonies are not needed for that.
+Collects data to estimate how many of the remaining base sites other factions are going to take:
+- colonies of other factions
+- sites where bases can be placed at the same time: the best site first, every next one not closer than the base spacing
+Own colonies are not counted: the sites they go to are already excluded from the available ones.
 */
 void populateColonyCoverageData()
 {
-	colonyVehicleIds.clear();
+	foreignColonyVehicleIds.clear();
 
 	for (int vehicleId = 0; vehicleId < *VehCount; vehicleId++)
 	{
 		VEH *vehicle = getVehicle(vehicleId);
 
-		if (vehicle->faction_id <= 0)
+		if (vehicle->faction_id <= 0 || vehicle->faction_id == aiFactionId)
 			continue;
 		if (!isColonyVehicle(vehicleId))
 			continue;
 
-		colonyVehicleIds.push_back(vehicleId);
+		foreignColonyVehicleIds.push_back(vehicleId);
 
 	}
 
-	// remaining territory: tiles not owned by anyone, by region
-	// average base territory: owned tiles per base of any faction
+	freeBaseSites.clear();
 
-	regionTerritories.clear();
-	int ownedTileCount = 0;
+	std::vector<MAP *> sites = availableBuildSites;
+	std::stable_sort(sites.begin(), sites.end(), [](MAP *a, MAP *b) { return getTileExpansionInfo(a).buildSiteScore > getTileExpansionInfo(b).buildSiteScore; });
 
-	for (MAP *tile = *MapTiles; tile < *MapTiles + *MapAreaTiles; tile++)
+	for (MAP *site : sites)
 	{
-		if (tile->is_pole_tile())
-			continue;
+		bool free = true;
 
-		RegionTerritory &regionTerritory = regionTerritories.emplace(tile->region, RegionTerritory{tile, is_ocean(tile), 0}).first->second;
-
-		if (tile->is_owned())
+		for (MAP *freeBaseSite : freeBaseSites)
 		{
-			ownedTileCount++;
+			if (getRange(site, freeBaseSite) < conf.base_spacing)
+			{
+				free = false;
+				break;
+			}
 		}
-		else
+
+		if (free)
 		{
-			regionTerritory.unownedTileCount++;
+			freeBaseSites.push_back(site);
 		}
 
 	}
-
-	int baseCount = 0;
-
-	for (int baseId = 0; baseId < *BaseCount; baseId++)
-	{
-		if (getBase(baseId)->faction_id > 0)
-		{
-			baseCount++;
-		}
-	}
-
-	averageBaseTerritory = (baseCount > 0 ? static_cast<double>(ownedTileCount) / static_cast<double>(baseCount) : 0.0);
 
 }
 
@@ -1991,7 +1973,7 @@ void evaluateOffensiveProbeUnits()
 
 	double travelTimeCoefficient = getCombatTravelTimeCoefficient(bestTravelTime);
 
-	double gain = conf.ai_production_offensive_probe_gain * aiData.factionInfos.at(aiFactionId).averageBaseGain * shortage * travelTimeCoefficient;
+	double gain = conf.ai_production_offensive_probe_gain * aiData.factionInfos.at(aiFactionId).averageBaseValue * shortage * travelTimeCoefficient;
 	double priority = getItemPriority(bestUnitId, gain);
 
 	productionDemand.addItemPriority(bestUnitId, priority);
@@ -2110,13 +2092,18 @@ void evaluateExpansionUnits()
 			
 			double travelTime = getUnitApproachTime(aiFactionId, unitId, baseTile, tile);
 			
+			// a rival gets there first
+			
+			if (isRaceLost(travelTime, expansionTileInfo.rivalTravelTime))
+				continue;
+			
 			// yield score
 			
 			double buildSiteBaseGain = expansionTileInfo.buildSiteBaseGain;
 			
 			// build gain
 			
-			double buildSiteBuildGain = getGainDelay(buildSiteBaseGain, travelTime);
+			double buildSiteBuildGain = getGainDelay(buildSiteBaseGain, travelTime) * getTravelRiskCoefficient(travelTime);
 			
 			// upkeep
 			
@@ -2150,39 +2137,44 @@ void evaluateExpansionUnits()
 		}
 		
 		// territory coverage coefficient
-		// the colonies of all factions heading to the same remaining territory cover a part of it, each with the average base territory
-		// the more of the territory they cover, the less a new colony is worth:
+		// the colonies of other factions heading to the same territory take a part of the free base sites, one each
+		// sites in own territory are not available to them
+		// the bigger part they take, the less a new colony is worth:
 		// no effect at or below the "full" coverage, the expansion stops at or above the "stop" coverage, linear between
 
-		int colonyCount = 0;
+		int foreignColonyCount = 0;
 
-		for (int colonyVehicleId : colonyVehicleIds)
+		for (int colonyVehicleId : foreignColonyVehicleIds)
 		{
 			if ((getUnit(getVehicle(colonyVehicleId)->unit_id)->triad() == TRIAD_SEA) != (triad == TRIAD_SEA))
 				continue;
 			if (!isUnitDestinationReachable(unitId, baseTile, getVehicleMapTile(colonyVehicleId)))
 				continue;
 
-			colonyCount++;
+			foreignColonyCount++;
 
 		}
 
-		int remainingTileCount = 0;
+		int freeSiteCount = 0;
+		int unownedFreeSiteCount = 0;
 
-		for (auto const &regionTerritoryEntry : regionTerritories)
+		for (MAP *site : freeBaseSites)
 		{
-			RegionTerritory const &regionTerritory = regionTerritoryEntry.second;
-
-			if (regionTerritory.ocean != (triad == TRIAD_SEA))
+			if (is_ocean(site) != (triad == TRIAD_SEA))
 				continue;
-			if (!isUnitDestinationReachable(unitId, baseTile, regionTerritory.tile))
+			if (!isUnitDestinationReachable(unitId, baseTile, site))
 				continue;
 
-			remainingTileCount += regionTerritory.unownedTileCount;
+			freeSiteCount++;
+
+			if (!site->is_owned())
+			{
+				unownedFreeSiteCount++;
+			}
 
 		}
 
-		double territoryCoverage = (remainingTileCount > 0 ? static_cast<double>(colonyCount) * averageBaseTerritory / static_cast<double>(remainingTileCount) : 1.0);
+		double territoryCoverage = (freeSiteCount > 0 ? static_cast<double>(std::min(foreignColonyCount, unownedFreeSiteCount)) / static_cast<double>(freeSiteCount) : 1.0);
 		double coverageFull = conf.ai_production_expansion_coverage_full;
 		double coverageStop = conf.ai_production_expansion_coverage_stop;
 		double territoryCoverageCoefficient = (coverageStop > coverageFull ? std::clamp((coverageStop - territoryCoverage) / (coverageStop - coverageFull), 0.0, 1.0) : 1.0);
@@ -2221,8 +2213,9 @@ void evaluateExpansionUnits()
 			" populationLimitCoefficient=%5.2f"
 			" territoryCoverageCoefficient=%5.2f"
 			" territoryCoverage=%5.2f"
-			" colonyCount=%d"
-			" remainingTileCount=%d"
+			" foreignColonyCount=%d"
+			" freeSiteCount=%d"
+			" unownedFreeSiteCount=%d"
 			" rawPriority=%5.2f"
 			"\n"
 			, unit->name
@@ -2236,8 +2229,9 @@ void evaluateExpansionUnits()
 			, populationLimitCoefficient
 			, territoryCoverageCoefficient
 			, territoryCoverage
-			, colonyCount
-			, remainingTileCount
+			, foreignColonyCount
+			, freeSiteCount
+			, unownedFreeSiteCount
 			, rawPriority
 		);
 		
@@ -2587,7 +2581,7 @@ void evaluateConvoyUnits()
 			
 			// gain
 			
-			double gain = getGainDelay(convoyRequest.gain, travelTime);
+			double gain = getGainDelay(convoyRequest.gain, travelTime) * getTravelRiskCoefficient(travelTime);
 			
 			bestGain = std::max(bestGain, gain);
 			
@@ -2719,7 +2713,12 @@ void evaluatePodPoppingUnits()
 			if (travelTime == INF)
 				continue;
 			
-			podTravelTimeGains.push_back({travelTime, podRequest.gain});
+			// a rival gets there first
+			
+			if (isRaceLost(travelTime, podRequest.rivalTravelTime))
+				continue;
+			
+			podTravelTimeGains.push_back({travelTime, podRequest.gain * getTravelRiskCoefficient(travelTime)});
 
 		}
 
@@ -2800,8 +2799,8 @@ void evaluatePodPoppingUnits()
 
 /*
 Units the base can produce to defend locations:
-- infantry defenders with the best armor or psi
-- land artillery and interceptors with the best weapon or psi
+- garrisons with the best armor, scout patrols until there is a better armor
+- interceptors with the best weapon
 */
 static std::vector<int> getDefenseCandidateUnitIds(int baseId)
 {
@@ -2819,7 +2818,7 @@ static std::vector<int> getDefenseCandidateUnitIds(int baseId)
 		bool bestArmor = (defenseValue < 0 || defenseValue >= aiFactionInfo->maxConDefenseValue);
 		bool bestWeapon = (offenseValue < 0 || offenseValue >= aiFactionInfo->maxConOffenseValue);
 		
-		// armor matters for infantry, weapon matters for artillery and interceptors
+		// armor matters for infantry, weapon matters for interceptors
 		
 		bool best = (isInfantryDefensiveUnit(unitId) ? bestArmor : bestWeapon);
 		
@@ -2889,7 +2888,7 @@ void evaluateBaseDefenseUnits()
 
 	debug("evaluateBaseDefenseUnits\n");
 	
-	// candidate units: best armor or psi defenders the base can produce
+	// candidate units: best defenders the base can produce
 	
 	std::vector<int> candidateUnitIds = getDefenseCandidateUnitIds(baseId);
 	
@@ -3162,6 +3161,11 @@ void evaluateAttackUnits()
 	{
 		UNIT *unit = getUnit(unitId);
 
+		// a garrison only defends
+
+		if (isGarrisonUnit(unitId))
+			continue;
+
 		// exclude those base cannot produce
 
 		if (!isBaseCanBuildUnit(baseId, unitId))
@@ -3293,18 +3297,15 @@ void evaluateAttackUnits()
 				{
 					double combatEffect = stack->getUnitOffenseEffect(unitId, attackMode.combatMode);
 
-					// bombardment cannot kill by itself: its effect is scaled up for the purpose of valuation
-
-					if (attackMode.bombardment)
-					{
-						combatEffect = 1.0 + 4.0 * combatEffect;
-					}
-
 					// the value of one kill: the average destroy value of the stack and the share of the base capture value
 
-					double baseShare = conf.ai_combat_attack_priority_base * std::max(0.0, attackTarget.getCaptureGain()) / static_cast<double>(stack->vehiclePad0s.size());
+					double baseShare = attackTarget.getBaseShare();
 					double winningProbability = getWinningProbability(combatEffect);
-					double attackValue = (stack->destructionGain + baseShare) * winningProbability;
+
+					// bombardment does not kill: it is worth the health it removes from the stack, in vehicles
+
+					double destroyedVehicles = attackMode.bombardment ? combatEffect : winningProbability;
+					double attackValue = (stack->destructionGain + baseShare) * destroyedVehicles;
 
 					// the attacker risks itself in melee and artillery duel, but not in bombardment
 					// a missile is destroyed by the attack whatever the outcome

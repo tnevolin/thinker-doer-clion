@@ -57,6 +57,8 @@ struct TileExpansionInfo
 	double buildSitePlacementScore = 0.0;
 //	double buildSiteYieldScore = 0.0;
 	double buildSiteScore = 0.0;
+	// the time the closest rival needs to get to the site
+	double rivalTravelTime = INF;
 };
 
 // expansion data (accessible from other modules)

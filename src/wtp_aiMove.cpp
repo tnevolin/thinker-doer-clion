@@ -57,6 +57,14 @@ void moveStrategy()
 	
 	moveTranportStrategy();
 	
+	// remember the final targets for the next turn
+	
+	for (int vehicleId : aiData.vehicleIds)
+	{
+		auto targetIterator = aiData.vehicleTargets.find(getVehicle(vehicleId)->pad_0);
+		setVehicleTarget(vehicleId, targetIterator == aiData.vehicleTargets.end() ? nullptr : targetIterator->second);
+	}
+	
 	Profiling::stop("moveStrategy");
 	
 }
@@ -260,12 +268,14 @@ int enemyMoveVehicle(int vehicleId)
 
 /**
 Creates tasks to transit vehicle to destination.
+The destination is the final target of the vehicle: it is remembered even if the vehicle goes to a transport first.
 Returns true on successful task creation.
 */
 // pass copy
 bool transitVehicle(Task  task)
 {
 	int vehicleId = task.getVehicleId();
+	aiData.vehicleTargets[getVehicle(vehicleId)->pad_0] = task.getDestination();
 	VEH *vehicle = getVehicle(vehicleId);
 	MAP *vehicleTile = getVehicleMapTile(vehicleId);
 	MAP *destination = task.getDestination();
@@ -357,7 +367,7 @@ bool transitVehicle(Task  task)
 Whether the vehicle gets to the destination clearly sooner by sea than by walking.
 The travel time is that of the best way, by land or by sea.
 */
-static bool isFerryFaster(int vehicleId, MAP *destination)
+static bool isFerryFaster(int vehicleId, MAP const *destination)
 {
 	double travelTime = getVehicleTravelTime(vehicleId, destination);
 	
@@ -369,6 +379,23 @@ static bool isFerryFaster(int vehicleId, MAP *destination)
 }
 
 // pass copy
+/*
+The land vehicle gets to the destination by a sea transport: it is on board or in the sea base, the destination is on another landmass or the sea is clearly faster.
+*/
+bool isFerryNeeded(int vehicleId, MAP const *destination)
+{
+	if (getVehicle(vehicleId)->triad() != TRIAD_LAND)
+		return false;
+	
+	MAP *vehicleTile = getVehicleMapTile(vehicleId);
+	
+	if (getVehicleTransportId(vehicleId) != -1 || aiData.getVehicleTileInfo(vehicleId).ocean)
+		return true;
+	
+	return !isSameLandCluster(vehicleTile, destination) || isFerryFaster(vehicleId, destination);
+	
+}
+
 bool transitLandVehicle(Task task)
 {
 	int vehicleId = task.getVehicleId();

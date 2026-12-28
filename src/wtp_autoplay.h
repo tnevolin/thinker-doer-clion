@@ -182,6 +182,11 @@ void autoplay_journal_bunker_removed(int factionId, int tileOwner, int x, int y,
 // a vehicle assigned to a request (type "defend", "pod", "capture", "repair", "attack"); the vehicle is not moved yet
 void autoplay_journal_assignment(char const* type, int vehicleId, int requestX, int requestY, double gain, double travelTime);
 void autoplay_journal_attack(int vehicleId, char const* kind, char const* result, int targetX, int targetY, int defenderVehicleId);
+// the predicted chance that a combat vehicle is destroyed next turn where it ends the turn, whether the tile is an own base or bunker, its relative health
+void autoplay_journal_retaliation(int vehicleId, double lossProbability, bool protectedTile, double health, double noGarrisonProbability, double noBombardmentProbability);
+// a target dropped from the strike plan because the retaliation its strike adds exceeds its gain
+void autoplay_journal_strike_veto(int factionId, int x, int y, double strikeGain, double addedLoss);
+void autoplay_journal_march(int factionId, int x, int y, bool own, int vehicleCount, int gatheredCount, double coverage, double requiredCoverage, bool march);
 // an attack target of the faction: defenders, enemy units counted by the budget, range from our bases, destroy and capture gain
 void autoplay_journal_target(int factionId, int x, int y, int baseId, int defenders, int units, int baseRange, double destroyGain, double captureGain);
 // a request left without a vehicle after the assignment (type "defend", "pod", "capture")
@@ -194,6 +199,8 @@ void autoplay_journal_transfer(int passengerVehicleId, int seaTransportVehicleId
 void autoplay_journal_garrison(int vehicleId, int kind, int destinationX, int destinationY);
 // one row of the defense experiment: candidate efficiency for the given attacker artillery share, bombardment rounds and defenders
 void autoplay_journal_experiment(int factionId, double rounds, double artilleryShare, int defenders, bool sufficient, char const* role, char const* unitName, double efficiency);
+// a vehicle hit by an enemy: kind 'M' defended a melee or artillery duel, 'B' bombarded, 'C' collateral damage in the defender's stack
+void autoplay_journal_hit(int vehicleId, int inflicterFactionId, char kind);
 // combat statistics, summed over the run: the HP of damage the factions dealt to each other; no-ops outside autoplay
 // the damage the engine applied to a vehicle of the victim faction
 void autoplay_battle_damage(int victimFactionId, int inflicterFactionId, int hp);

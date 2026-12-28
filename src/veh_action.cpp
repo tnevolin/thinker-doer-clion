@@ -2,6 +2,7 @@
 #include "veh_action.h"
 
 #include "wtp_mod.h"
+#include "wtp_ai_game.h"
 
 
 int __cdecl terrain_avail(FormerItem frm_id, int ocean, int faction_id) {
@@ -1982,7 +1983,14 @@ int __cdecl order_veh(int veh_id, int offset, int flag) {
             move_delay = 1;
         }
         veh_triad = Vehs[veh_id].triad();
+        // [WTP]
+        // the engine drops a go-to order into the territory of a faction that is neither an enemy nor a pact partner
+        // WTP AI decides itself where its vehicles go: a dropped order leaves the vehicle standing
+        /*
         if (!is_human(veh_fc_id) && Vehs[veh_id].order == ORDER_MOVE_TO) {
+        */
+        if (!is_human(veh_fc_id) && !isWtpEnabledFaction(veh_fc_id) && Vehs[veh_id].order == ORDER_MOVE_TO) {
+        //
             tgt_owner = whose_territory(veh_fc_id, Vehs[veh_id].waypoint_x[0], Vehs[veh_id].waypoint_y[0], 0, 0);
             if (tgt_owner >= 0 && tgt_owner != veh_fc_id
             && !(Factions[veh_fc_id].diplo_status[tgt_owner] & (DIPLO_UNK_800|DIPLO_SHALL_BETRAY|DIPLO_VENDETTA|DIPLO_PACT))) {
@@ -3448,6 +3456,12 @@ MOV_UPKEEP:
     if (move_no_base) {
         sleep(veh_id);
         veh_skip(veh_id);
+        // [WTP]
+        // the loop below looks for a transport among units without cargo space, so it never assigns any
+        if (isWtpEnabledFaction(veh_fc_id)) {
+            board(veh_id);
+        }
+        //
         for (int cur_id = veh_top(veh_id); cur_id >= 0; cur_id = Vehs[cur_id].next_veh_id_stack) {
             if (!veh_cargo(cur_id)) {
                 if (Vehs[cur_id].moves_spent <= veh_speed(cur_id, 0)) { // might evaluate always true

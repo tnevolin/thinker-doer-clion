@@ -100,7 +100,7 @@ double BaseTerraformingInfo::getIntakeGain(ResourceYield const &yield, int econo
 
 	double populationGrowthRate = yield.nutrient / static_cast<double>(this->nutrientCost * (this->popSzie + 1)) / static_cast<double>(this->popSzie);
 	double incomeGrowth = populationGrowthRate * this->income;
-	double incomeGrowthGain = getGainIncomeGrowth(incomeGrowth);
+	double incomeGrowthGain = conf.ai_terraforming_nutrientGrowthMultiplier * getGainIncomeGrowth(incomeGrowth);
 
 	// combine
 
@@ -646,14 +646,9 @@ void populateTerraformingData()
 
 				FormerOrder &newFormerOrder = formerOrders.emplace_back(vehicleId);
 
-				// remember former's current live travel commitment, if any, for assignment stickiness.
-				// vehicle->order/waypoint_x/waypoint_y are persistent engine state (not cleared between
-				// our turns), so this is the destination transitVehicle() set last turn, read here before
-				// this turn's assignFormerOrders/setFormerTasks has a chance to overwrite it.
-				// (one known gap: a land former queued for sea transport reads as the pickup tile, not the
-				// final terraforming tile, so it simply won't get the bonus while it is being ferried)
+				// the target of the last turn, for assignment stickiness: a former on the way to a transport or aboard keeps it
 
-				newFormerOrder.committedTarget = getVehicleMoveToDestination(vehicleId);
+				newFormerOrder.committedTarget = getVehicleTarget(vehicleId);
 
 			}
 
@@ -1876,7 +1871,7 @@ void assignFormerOrders()
 				// former gain
 
 				double totalTime = conf.ai_terraforming_travel_time_multiplier * travelTime + static_cast<double>(terraformingTime);
-				double gain = getGainIncomeGrowth(terraformingRequest.incomeGain / totalTime);
+				double gain = getGainIncomeGrowth(terraformingRequest.incomeGain / totalTime) * getTravelRiskCoefficient(travelTime);
 
 				// stickiness: a former already traveling toward this exact tile gets a bonus so a
 				// competing tile has to be meaningfully better to redirect it, instead of winning on
@@ -3018,7 +3013,7 @@ double getBunkerGain(MAP *tile)
 
 	}
 
-	return conf.ai_terraforming_bunkerValue * enemyBaseRangeCoefficient * placementCoefficient * aiData.factionInfos.at(aiFactionId).averageBaseGain;
+	return conf.ai_terraforming_bunkerValue * enemyBaseRangeCoefficient * placementCoefficient * aiData.factionInfos.at(aiFactionId).averageBaseValue;
 
 }
 

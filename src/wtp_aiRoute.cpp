@@ -93,8 +93,8 @@ Fills the map data of the faction from its impediment field, which is populated 
 static void populateRouteMap(int factionId)
 {
 	populateAirbases(factionId);
-	populateSeaTransportWaitTimes(factionId);
 	populateSeaClusters(factionId);
+	populateSeaTransportWaitTimes(factionId);
 	populateLandTransportedClusters(factionId);
 	populateSeaLandmarks(factionId);
 	populateLandLandmarks(factionId);
@@ -193,14 +193,25 @@ static void populateScreenCells()
 
 }
 
+// the distance in tiles at which the fee of passing a screen cell gives exactly the pass chance
+// measured: with it the screened locations together keep the pass chance of the threat they would have without screening
+static constexpr double SCREEN_REFERENCE_DISTANCE = 9.0;
+
 /*
-The fee of passing a screen cell in movement points: the travel time decay of the threat
-turns it into the chance to get past the base, ai_base_threat_screen_pass_chance.
-The movement points are those of a one tile per turn unit: a faster unit pays fewer turns and slips by more easily.
+The fee of passing a screen cell in movement points: it turns ai_base_threat_screen_pass_chance into added travel time.
+The threat to a location falls as the travel time to the minus power: the approach power plus the attraction power.
+A fixed fee cuts a near threat more than a far one, so it gives the chance exactly at SCREEN_REFERENCE_DISTANCE only.
+The movement points are those of a one tile per turn unit. A faster unit pays fewer turns, but its travel time is shorter as well.
 */
 static double getScreenCellPassCost()
 {
-	return -conf.ai_base_threat_travel_time_scale * log(conf.ai_base_threat_screen_pass_chance) * static_cast<double>(Rules->move_rate_roads);
+	double threatPower = conf.ai_base_threat_approach_power + conf.ai_base_threat_attraction_power;
+	
+	if (threatPower <= 0.0)
+		return 0.0;
+	
+	return SCREEN_REFERENCE_DISTANCE * (pow(conf.ai_base_threat_screen_pass_chance, -1.0 / threatPower) - 1.0) * static_cast<double>(Rules->move_rate_roads);
+	
 }
 
 // scratch of getImpedimentCutShare, by tile; a value is current when its stamp equals impedimentCutStamp
@@ -791,8 +802,9 @@ void populateUnitAirClusters(int const factionId, int const chassisId, int const
 }
 
 /*
-The time until a transport can be at the tile: spread from the transports and from the bases that can build one.
-Unfriendly units slow a transport down (impediments), they do not stop it.
+The time a passenger waits for a transport, one for the whole sea: the average time the closest transport needs to get to a random place
+when the transports are spread evenly over the sea, or the time to build one and to bring it from the closest shipyard if that is shorter.
+The passenger pays half of the wait entering the sea and half leaving it, so the travel time is the same both ways, as the landmarks need it.
 */
 void populateSeaTransportWaitTimes(int factionId)
 {
@@ -801,187 +813,83 @@ void populateSeaTransportWaitTimes(int factionId)
 	debug("populateSeaTransportWaitTimes aiFactionId=%d factionId=%d\n", aiFactionId, factionId);
 	
 	FactionInfo &factionInfo = aiData.factionInfos.at(factionId);
+	std::vector<int> const &seaClusters = getRouteMap(factionId).seaClusters;
 	
 	std::vector<double> &seaTransportWaitTimes = getRouteMap(factionId).seaTransportWaitTimes;
 	seaTransportWaitTimes.resize(*MapAreaTiles); std::fill(seaTransportWaitTimes.begin(), seaTransportWaitTimes.end(), INF);
 	
-	ImpedimentField &impediments = getRouteMap(factionId).impediments;
+	// size, transports and shipyards of every sea
 	
-	robin_hood::unordered_flat_set<MAP *> openNodes;
-	robin_hood::unordered_flat_set<MAP *> newOpenNodes;
-	
-	// initial tiles
-	
-	struct SeaTransportInitialTile
+	struct Sea
 	{
-		MAP *tile;
-		int buildTime;
-		int capacity;
-		MovementType movementType;
-		int moveRate;
+		int size = 0;
+		int transportCount = 0;
+		int shipyardCount = 0;
+		int buildTime = INT_MAX;
+		double waitTime = INF;
 	};
 	
-	// [build time, capacity, speed]
-	std::vector<SeaTransportInitialTile> initialTiles;
+	std::map<int, Sea> seas;
 	
-	// seaTransports
+	for (int seaCluster : seaClusters)
+	{
+		if (seaCluster != -1)
+		{
+			seas[seaCluster].size++;
+		}
+		
+	}
 	
 	for (int vehicleId = 0; vehicleId < *VehCount; vehicleId++)
 	{
-		VEH *vehicle = getVehicle(vehicleId);
-		
-		// this faction
-		
-		if (vehicle->faction_id != factionId)
+		if (Vehs[vehicleId].faction_id != factionId || !isSeaTransportVehicle(vehicleId))
 			continue;
 		
-		// seaTransport
-		
-		if (!isSeaTransportVehicle(vehicleId))
-			continue;
-		
-		// add initial tile
-		
-		initialTiles.push_back({getVehicleMapTile(vehicleId), 0, Units[vehicle->unit_id].carry_capacity, getVehicleMovementType(vehicleId), getVehicleMaxMoves(vehicleId)});
+		seas[seaClusters.at(getVehicleMapTile(vehicleId) - *MapTiles)].transportCount++;
 		
 	}
 	
-	// shipyards
+	bool transportAvailable = factionInfo.bestSeaTransportUnitId != -1 && factionInfo.bestSeaTransportUnitCapacity > 0;
 	
 	for (int baseId = 0; baseId < *BaseCount; baseId++)
 	{
-		BASE *base = getBase(baseId);
-		
-		// this faction
-		
-		if (base->faction_id != factionId)
+		if (Bases[baseId].faction_id != factionId || !transportAvailable || !isBaseCanBuildShip(baseId))
 			continue;
 		
-		// can build ship
-		
-		if (!isBaseCanBuildShip(baseId))
-			continue;
-		
-		// build time
-		
-		int buildTime = 2 * getBaseItemBuildTime(baseId, factionInfo.bestSeaTransportUnitId, false);
-		
-		// add initial tile
-		
-		initialTiles.push_back({getBaseMapTile(baseId), buildTime, factionInfo.bestSeaTransportUnitCapacity, getUnitMovementType(factionId, factionInfo.bestSeaTransportUnitId), Rules->move_rate_roads * factionInfo.bestSeaTransportUnitSpeed});
+		Sea &sea = seas[seaClusters.at(getBaseMapTile(baseId) - *MapTiles)];
+		sea.shipyardCount++;
+		sea.buildTime = std::min(sea.buildTime, getBaseItemBuildTime(baseId, factionInfo.bestSeaTransportUnitId, false));
 		
 	}
 	
-//	if (DEBUG)
-//	{
-//		debug("\tinitialTiles\n");
-//		for (SeaTransportInitialTile &initialTile : initialTiles)
-//		{
-//			debug("\t\t%s %2d %d %d\n", getLocationString(initialTile.tile), initialTile.buildTime, initialTile.capacity, initialTile.moveRate);
-//		}
-//		
-//	}
+	// wait times
+	// the average distance to the closest of N places spread evenly over an area is 0.5 * sqrt(area / N)
 	
-	// process sea transport initial tiles
+	double speed = static_cast<double>(std::max(1, factionInfo.bestSeaTransportUnitSpeed));
 	
-	for (SeaTransportInitialTile &initialTile : initialTiles)
+	for (auto &[seaCluster, sea] : seas)
 	{
-		MAP *tile = initialTile.tile;
-		int tileIndex = tile - *MapTiles;
-		
-		// has capacity
-		
-		if (initialTile.capacity <= 0)
-			continue;
-		
-		// has speed
-		
-		if (initialTile.moveRate <= 0)
-			continue;
-		
-		// parameters
-		
-		double capacityCoefficient = initialTile.capacity >= 8 ? 1.0 : 1.0 + 1.0 * (1.0 - static_cast<double>(initialTile.capacity) / static_cast<double>(8));
-		
-		// process tiles
-		
-		openNodes.clear();
-		newOpenNodes.clear();
-		
+		if (sea.transportCount > 0)
 		{
-			auto waitTime = static_cast<double>(initialTile.buildTime);
-			if (waitTime < seaTransportWaitTimes.at(tileIndex))
-			{
-				seaTransportWaitTimes.at(tileIndex) = waitTime;
-				openNodes.insert(tile);
-			}
+			sea.waitTime = 0.5 * sqrt(static_cast<double>(sea.size) / static_cast<double>(sea.transportCount)) / speed;
 		}
-
-		while (!openNodes.empty())
+		
+		if (sea.shipyardCount > 0)
 		{
-			for (MAP * currentTile : openNodes)
-			{
-				int currentTileIndex = currentTile - *MapTiles;
-				double currentTileWaitTime = seaTransportWaitTimes.at(currentTileIndex);
-				TileInfo &currentTileInfo = aiData.getTileInfo(currentTile);
-
-				for (TileTransit &tileTransit : currentTileInfo.tileTransits)
-				{
-					TileInfo &adjacentTileInfo = *tileTransit.tileInfo;
-					MAP *adjacentTile = adjacentTileInfo.tile;
-					int adjacentTileIndex = adjacentTileInfo.index;
-
-					// sea or friendly base
-					
-					if (!(adjacentTileInfo.ocean || (adjacentTileInfo.base && isFriendly(factionId, Bases[adjacentTileInfo.baseId].faction_id))))
-						continue;
-					
-					// hexCost
-					
-					int hexCost = tileTransit.averageHexCosts.at(initialTile.movementType);
-					if (hexCost == -1)
-						continue;
-					
-					double stepCost = static_cast<double>(hexCost) + impediments.getStepCost(currentTileIndex, adjacentTileIndex);
-					
-					double moveTime = stepCost / static_cast<double>(initialTile.moveRate);
-					double waitTime = WAIT_TIME_MULTIPLIER * capacityCoefficient * moveTime;
-					double adjacentTileWaitTime = currentTileWaitTime + waitTime;
-					
-					if (adjacentTileWaitTime < seaTransportWaitTimes.at(adjacentTileIndex))
-					{
-						seaTransportWaitTimes.at(adjacentTileIndex) = adjacentTileWaitTime;
-						newOpenNodes.insert(adjacentTile);
-					}
-					
-				}
-				
-			}
-			
-			openNodes.clear();
-			openNodes.swap(newOpenNodes);
-			
+			double shipyardWaitTime = static_cast<double>(sea.buildTime) + 0.5 * sqrt(static_cast<double>(sea.size) / static_cast<double>(sea.shipyardCount)) / speed;
+			sea.waitTime = std::min(sea.waitTime, shipyardWaitTime);
 		}
 		
 	}
 	
-//	if (DEBUG)
-//	{
-//		debug("\twaitTimes\n");
-//		
-//		for (MAP *tile = *MapTiles; tile < *MapTiles + *MapAreaTiles; tile++)
-//		{
-//			int tileIndex = tile - *MapTiles;
-//			double seaTransportWaitTime = seaTransportWaitTimes.at(tileIndex);
-//			
-//			if (seaTransportWaitTime != INF)
-//			{
-//				debug("\t\t%s %5.2f\n", getLocationString(tile), seaTransportWaitTime);
-//			}
-//			
-//		}
-//		
-//	}
+	for (int tileIndex = 0; tileIndex < *MapAreaTiles; tileIndex++)
+	{
+		if (seaClusters.at(tileIndex) != -1)
+		{
+			seaTransportWaitTimes.at(tileIndex) = seas.at(seaClusters.at(tileIndex)).waitTime;
+		}
+		
+	}
 	
 	Profiling::stop("populateSeaTransportWaitTimes");
 	
@@ -1228,9 +1136,6 @@ void populateSeaLandmarks(int factionId)
 	
 	debug("populateSeaLandmarks - %s\n", aiMFaction->noun_faction);
 	
-	int minLandmarkDistance = MIN_LANDMARK_DISTANCE * *MapAreaX / 80;
-	debug("\tminLandmarkDistance=%d\n", minLandmarkDistance);
-	
 	std::vector<int> &seaClusters = getRouteMap(factionId).seaClusters;
 	ImpedimentField &impediments = getRouteMap(factionId).impediments;
 	std::array<std::vector<SeaLandmark>, SEA_MOVEMENT_TYPE_COUNT> &seaLandmarks = getRouteMap(factionId).seaLandmarks;
@@ -1278,10 +1183,10 @@ void populateSeaLandmarks(int factionId)
 			// generate landmarks
 			
 			// the first expansion from the cluster tile is a seed, it is not kept as a landmark
-			// the tile farthest from the seed is the first landmark, the tile farthest from the first one is the second
-			// the distance between the first two landmarks is the cluster length, small clusters keep landmarks closer
-			int clusterMinLandmarkDistance = minLandmarkDistance;
-			int sweepStage = 0;
+			// the tile farthest from the seed is the first landmark, every next one is the tile farthest from all landmarks before it:
+			// they come to the corners of the cluster by themselves
+			int clusterLandmarkCount = 0;
+			bool seed = true;
 
 			while (true)
 			{
@@ -1299,11 +1204,8 @@ void populateSeaLandmarks(int factionId)
 				openNodes.clear();
 				newOpenNodes.clear();
 				
-				landmark.tileInfos.at(landmarkTileIndex).distance = 0;
 				landmark.tileInfos.at(landmarkTileIndex).movementCost = 0.0;
 				openNodes.insert(landmarkTileIndex);
-				
-				int currentDistance = 0;
 				
 				// time sensitive code - minimize function call and computations inside
 				while (!openNodes.empty())
@@ -1340,7 +1242,6 @@ void populateSeaLandmarks(int factionId)
 							
 							if (newMovementCost < oldMovementCost)
 							{
-								adjacentTileSeaLandmarkTileInfo.distance = currentDistance;
 								adjacentTileSeaLandmarkTileInfo.movementCost = newMovementCost;
 								newOpenNodes.insert(adjacentTileIndex);
 								
@@ -1360,68 +1261,52 @@ void populateSeaLandmarks(int factionId)
 					openNodes.clear();
 					openNodes.swap(newOpenNodes);
 					
-					currentDistance++;
-					
 				}
 				
 				// select next landmark
 				
-				int fartherstEndNodeTileIndex = -1;
-				int fartherstEndNodeDistance = 0;
+				int farthestEndNodeTileIndex = -1;
+				double farthestEndNodeMovementCost = 0.0;
 				
 				for (int otherEndNodeTileIndex : endNodes)
 				{
-					int nearestLandmarkDistance = INT_MAX;
+					double nearestLandmarkMovementCost = INF;
 					
 					for (SeaLandmark &otherSeaLandmark : landmarks)
 					{
-						size_t otherSeaLandmarkTileIndex = otherSeaLandmark.tileIndex;
-						int otherSeaLandmarkCluster = seaClusters.at(otherSeaLandmarkTileIndex);
-						
-						if (otherSeaLandmarkCluster != seaCluster)
+						if (seaClusters.at(otherSeaLandmark.tileIndex) != seaCluster)
 							continue;
 						
-						int distance = otherSeaLandmark.tileInfos.at(otherEndNodeTileIndex).distance;
-						
-						if (distance == INT_MAX)
-							continue;
-						
-						if (distance < nearestLandmarkDistance)
-						{
-							nearestLandmarkDistance = distance;
-						}
+						nearestLandmarkMovementCost = std::min(nearestLandmarkMovementCost, otherSeaLandmark.tileInfos.at(otherEndNodeTileIndex).movementCost);
 						
 					}
 					
-					if (nearestLandmarkDistance > fartherstEndNodeDistance)
+					if (nearestLandmarkMovementCost != INF && nearestLandmarkMovementCost > farthestEndNodeMovementCost)
 					{
-						fartherstEndNodeTileIndex = otherEndNodeTileIndex;
-						fartherstEndNodeDistance = nearestLandmarkDistance;
+						farthestEndNodeTileIndex = otherEndNodeTileIndex;
+						farthestEndNodeMovementCost = nearestLandmarkMovementCost;
 					}
 					
 				}
 				
-				bool skipDistanceTest = false;
-
-				if (sweepStage == 0)
+				if (seed)
 				{
-					// the seed is dropped, the farthest tile from it is the first landmark
-					sweepStage = 1;
-					if (fartherstEndNodeTileIndex != -1)
+					seed = false;
+					
+					// the only landmark of a cluster of one tile is its seed
+					
+					if (farthestEndNodeTileIndex != -1)
 					{
 						landmarks.pop_back();
-						skipDistanceTest = true;
 					}
+					
 				}
-				else if (sweepStage == 1)
+				else
 				{
-					// the cluster length limits the distance between landmarks
-					sweepStage = 2;
-					int floorDistance = std::min(MIN_CLUSTER_LANDMARK_DISTANCE * *MapAreaX / 80, minLandmarkDistance);
-					clusterMinLandmarkDistance = std::max(floorDistance, std::min(fartherstEndNodeDistance / 2, minLandmarkDistance));
+					clusterLandmarkCount++;
 				}
-
-				if (fartherstEndNodeTileIndex == -1 || (!skipDistanceTest && fartherstEndNodeDistance < clusterMinLandmarkDistance))
+				
+				if (farthestEndNodeTileIndex == -1 || clusterLandmarkCount >= LANDMARK_COUNT)
 				{
 					// exit cycle
 					break;
@@ -1429,7 +1314,7 @@ void populateSeaLandmarks(int factionId)
 				
 				// set new landmark
 				
-				landmarkTileIndex = fartherstEndNodeTileIndex;
+				landmarkTileIndex = farthestEndNodeTileIndex;
 				endNodes.erase(landmarkTileIndex);
 				
 			}
@@ -1476,9 +1361,6 @@ static void populateLandLandmarkSet(int factionId, std::vector<int> const &clust
 	debug("populateLandLandmarks - aiFactionId=%d factionId=%d\n", aiFactionId, factionId);
 	
 	FactionInfo &factionInfo = aiData.factionInfos.at(factionId);
-	
-	int minLandmarkDistance = MIN_LANDMARK_DISTANCE * *MapAreaX / 80;
-	debug("\tminLandmarkDistance=%d\n", minLandmarkDistance);
 	
 	std::vector<double> &seaTransportWaitTimes = getRouteMap(factionId).seaTransportWaitTimes;
 	ImpedimentField &impediments = getRouteMap(factionId).impediments;
@@ -1527,10 +1409,10 @@ static void populateLandLandmarkSet(int factionId, std::vector<int> const &clust
 
 
 			// the first expansion from the cluster tile is a seed, it is not kept as a landmark
-			// the tile farthest from the seed is the first landmark, the tile farthest from the first one is the second
-			// the distance between the first two landmarks is the cluster length, small clusters keep landmarks closer
-			int clusterMinLandmarkDistance = minLandmarkDistance;
-			int sweepStage = 0;
+			// the tile farthest from the seed is the first landmark, every next one is the tile farthest from all landmarks before it:
+			// they come to the corners of the cluster by themselves
+			int clusterLandmarkCount = 0;
+			bool seed = true;
 
 			while (true)
 			{
@@ -1548,11 +1430,8 @@ static void populateLandLandmarkSet(int factionId, std::vector<int> const &clust
 				openNodes.clear();
 				newOpenNodes.clear();
 
-				landmark.tileInfos.at(landmarkTileIndex).distance = 0;
 				landmark.tileInfos.at(landmarkTileIndex).travelTime = 0.0;
 				openNodes.insert(landmarkTileIndex);
-
-				int currentDistance = 0;
 
 				// time sensitive code - minimize function call and computations inside
 				while (!openNodes.empty())
@@ -1597,7 +1476,6 @@ static void populateLandLandmarkSet(int factionId, std::vector<int> const &clust
 
 								if (newTravelTime < oldTravelTime)
 								{
-									adjacentTileLandLandmarkTileInfo.distance = currentDistance;
 									// the path components of the current tile carry over, the step adds its own
 									adjacentTileLandLandmarkTileInfo.seaTransportWaitTime = currentTileLandLandmarkTileInfo.seaTransportWaitTime;
 									adjacentTileLandLandmarkTileInfo.seaMovementCost = currentTileLandLandmarkTileInfo.seaMovementCost;
@@ -1616,7 +1494,8 @@ static void populateLandLandmarkSet(int factionId, std::vector<int> const &clust
 							{
 								LandLandmarkTileInfo &adjacentTileLandLandmarkTileInfo = landmark.tileInfos.at(adjacentTileIndex);
 
-								double seaTransportWaitTime = seaTransportWaitTimes.at(adjacentTileIndex);
+								// half of the wait is paid entering the sea
+								double seaTransportWaitTime = 0.5 * seaTransportWaitTimes.at(adjacentTileIndex);
 								double stepCost = static_cast<double>(Rules->move_rate_roads) + impediments.getStepCost(currentTileIndex, adjacentTileIndex);
 
 								// update value
@@ -1629,7 +1508,6 @@ static void populateLandLandmarkSet(int factionId, std::vector<int> const &clust
 
 								if (newTravelTime < oldTravelTime)
 								{
-									adjacentTileLandLandmarkTileInfo.distance = currentDistance;
 									// the path components of the current tile carry over, the step adds its own
 									adjacentTileLandLandmarkTileInfo.seaTransportWaitTime = currentTileLandLandmarkTileInfo.seaTransportWaitTime;
 									adjacentTileLandLandmarkTileInfo.seaMovementCost = currentTileLandLandmarkTileInfo.seaMovementCost;
@@ -1666,7 +1544,6 @@ static void populateLandLandmarkSet(int factionId, std::vector<int> const &clust
 
 								if (newTravelTime < oldTravelTime)
 								{
-									adjacentTileLandLandmarkTileInfo.distance = currentDistance;
 									// the path components of the current tile carry over, the step adds its own
 									adjacentTileLandLandmarkTileInfo.seaTransportWaitTime = currentTileLandLandmarkTileInfo.seaTransportWaitTime;
 									adjacentTileLandLandmarkTileInfo.seaMovementCost = currentTileLandLandmarkTileInfo.seaMovementCost;
@@ -1685,6 +1562,8 @@ static void populateLandLandmarkSet(int factionId, std::vector<int> const &clust
 							{
 								LandLandmarkTileInfo &adjacentTileLandLandmarkTileInfo = landmark.tileInfos.at(adjacentTileIndex);
 
+								// half of the wait is paid leaving the sea
+								double seaTransportWaitTime = 0.5 * seaTransportWaitTimes.at(currentTileIndex);
 								double stepCost = static_cast<double>(Rules->move_rate_roads) + impediments.getStepCost(currentTileIndex, adjacentTileIndex);
 
 								// update value
@@ -1692,13 +1571,12 @@ static void populateLandLandmarkSet(int factionId, std::vector<int> const &clust
 								double oldTravelTime = adjacentTileLandLandmarkTileInfo.travelTime;
 
 								double newLandMovementCost = currentTileLandLandmarkTileInfo.landMovementCost + stepCost;
-								double newTravelTime = currentTileLandLandmarkTileInfo.travelTime + stepCost / static_cast<double>(Rules->move_rate_roads);
+								double newTravelTime = currentTileLandLandmarkTileInfo.travelTime + seaTransportWaitTime + stepCost / static_cast<double>(Rules->move_rate_roads);
 
 								if (newTravelTime < oldTravelTime)
 								{
-									adjacentTileLandLandmarkTileInfo.distance = currentDistance;
 									// the path components of the current tile carry over, the step adds its own
-									adjacentTileLandLandmarkTileInfo.seaTransportWaitTime = currentTileLandLandmarkTileInfo.seaTransportWaitTime;
+									adjacentTileLandLandmarkTileInfo.seaTransportWaitTime = currentTileLandLandmarkTileInfo.seaTransportWaitTime + seaTransportWaitTime;
 									adjacentTileLandLandmarkTileInfo.seaMovementCost = currentTileLandLandmarkTileInfo.seaMovementCost;
 									adjacentTileLandLandmarkTileInfo.landMovementCost = currentTileLandLandmarkTileInfo.landMovementCost;
 									adjacentTileLandLandmarkTileInfo.landMovementCost = newLandMovementCost;
@@ -1723,68 +1601,54 @@ static void populateLandLandmarkSet(int factionId, std::vector<int> const &clust
 					openNodes.clear();
 					openNodes.swap(newOpenNodes);
 
-					currentDistance++;
-
 				}
 
 				// select next landmark
 
-				int fartherstEndNodeTileIndex = -1;
-				int fartherstEndNodeDistance = 0;
+				// far is measured by the travel time, not by tiles: a landmass across a strait is far
+
+				int farthestEndNodeTileIndex = -1;
+				double farthestEndNodeTravelTime = 0.0;
 
 				for (int otherEndNodeTileIndex : endNodes)
 				{
-					int nearestLandmarkDistance = INT_MAX;
+					double nearestLandmarkTravelTime = INF;
 
 					for (LandLandmark &otherLandLandmark : landmarks)
 					{
-						size_t otherLandLandmarkTileIndex = otherLandLandmark.tileIndex;
-						int otherLandLandmarkCluster = clusters.at(otherLandLandmarkTileIndex);
-
-						if (otherLandLandmarkCluster != landCluster)
+						if (clusters.at(otherLandLandmark.tileIndex) != landCluster)
 							continue;
 
-						int distance = otherLandLandmark.tileInfos.at(otherEndNodeTileIndex).distance;
-
-						if (distance == INT_MAX)
-							continue;
-
-						if (distance < nearestLandmarkDistance)
-						{
-							nearestLandmarkDistance = distance;
-						}
+						nearestLandmarkTravelTime = std::min(nearestLandmarkTravelTime, otherLandLandmark.tileInfos.at(otherEndNodeTileIndex).travelTime);
 
 					}
 
-					if (nearestLandmarkDistance > fartherstEndNodeDistance)
+					if (nearestLandmarkTravelTime != INF && nearestLandmarkTravelTime > farthestEndNodeTravelTime)
 					{
-						fartherstEndNodeTileIndex = otherEndNodeTileIndex;
-						fartherstEndNodeDistance = nearestLandmarkDistance;
+						farthestEndNodeTileIndex = otherEndNodeTileIndex;
+						farthestEndNodeTravelTime = nearestLandmarkTravelTime;
 					}
 
 				}
 
-				bool skipDistanceTest = false;
-
-				if (sweepStage == 0)
+				if (seed)
 				{
-					// the seed is dropped, the farthest tile from it is the first landmark
-					sweepStage = 1;
-					if (fartherstEndNodeTileIndex != -1)
+					seed = false;
+
+					// the only landmark of a cluster of one tile is its seed
+
+					if (farthestEndNodeTileIndex != -1)
 					{
 						landmarks.pop_back();
-						skipDistanceTest = true;
 					}
+
 				}
-				else if (sweepStage == 1)
+				else
 				{
-					// the cluster length limits the distance between landmarks
-					sweepStage = 2;
-					int floorDistance = std::min(MIN_CLUSTER_LANDMARK_DISTANCE * *MapAreaX / 80, minLandmarkDistance);
-					clusterMinLandmarkDistance = std::max(floorDistance, std::min(fartherstEndNodeDistance / 2, minLandmarkDistance));
+					clusterLandmarkCount++;
 				}
 
-				if (fartherstEndNodeTileIndex == -1 || (!skipDistanceTest && fartherstEndNodeDistance < clusterMinLandmarkDistance))
+				if (farthestEndNodeTileIndex == -1 || clusterLandmarkCount >= LANDMARK_COUNT)
 				{
 					// exit cycle
 					break;
@@ -1792,7 +1656,7 @@ static void populateLandLandmarkSet(int factionId, std::vector<int> const &clust
 
 				// set new landmark
 
-				landmarkTileIndex = fartherstEndNodeTileIndex;
+				landmarkTileIndex = farthestEndNodeTileIndex;
 				endNodes.erase(landmarkTileIndex);
 
 			}
@@ -2384,7 +2248,13 @@ static double getUnitEstimatedApproachTime(int factionId, int unitId, int unitSp
 	case CHS_HOVERTANK:
 	case CHS_SPEEDER:
 	case CHS_INFANTRY:
-		return getLandLApproachTime(factionId, getRouteMap(factionId).landTransportedClusters, getRouteMap(factionId).landLandmarks, movementType, unitSpeed, org, dsts);
+	{
+		// the landmarks never measure more than the true time: the coefficient corrects their average error
+		
+		double approachTime = getLandLApproachTime(factionId, getRouteMap(factionId).landTransportedClusters, getRouteMap(factionId).landLandmarks, movementType, unitSpeed, org, dsts);
+		return approachTime == INF ? INF : TRANSPORTED_LANDMARK_COEFFICIENT * approachTime;
+		
+	}
 	}
 	
 	return INF;
@@ -2518,9 +2388,9 @@ static double getATravelTime(int factionId, MovementType movementType, int unitS
 			}
 			else
 			{
-				// boarding takes the wait for a transport too
+				// half of the wait for a transport is paid entering the sea and half leaving it
 				
-				double waitTime = adjacentTileInfo.ocean ? routeMap.seaTransportWaitTimes.at(adjacentTileIndex) : 0.0;
+				double waitTime = 0.5 * routeMap.seaTransportWaitTimes.at(adjacentTileInfo.ocean ? adjacentTileIndex : currentTileIndex);
 				if (waitTime == INF)
 					continue;
 				
@@ -2751,7 +2621,7 @@ double getSeaLApproachTime(int factionId, MovementType movementType, int unitSpe
 
 	Profiling::stop("- getSeaLApproachTime");
 	return nearestTravelTime;
-	
+
 }
 
 /*

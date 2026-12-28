@@ -1,3 +1,36 @@
+# Version 437
+
+* AI combat is rebuilt. WTP AI moves its own combat units again instead of leaving them to Thinker.
+  * Defense: each base is garrisoned according to the enemies that can reach it. More valuable bases (population, facilities, projects) come first.
+  * Attack: units strike together, and only when the expected gain is higher than the expected losses, retaliation included.
+  * March: units gather in one base and head for an enemy base as a group.
+  * Combat unit production follows the same evaluation. This replaces the temporary increase of assault unit production from version 436.
+* AI probe teams guard bases against enemy probes.
+* AI transports.
+  * Overseas trips are planned with realistic travel and waiting time. Transports are built when existing ones cannot keep up.
+  * [Bug] AI transports carried away garrisons and passengers of other transports. Fixed.
+* AI expansion.
+  * AI builds more colonies. It stops when rivals are about to take the remaining sites.
+  * AI does not chase pods and base sites that a rival reaches first.
+* AI terraforming.
+  * AI values nutrients less, which results in more mines and more minerals.
+  * [Bug] AI overvalued energy when psych allocation was above zero. Fixed.
+* [Bug] AI supply crawler production priority was calculated incorrectly. Fixed.
+* [Bug] AI artifacts got stuck in enemy zone of control. Fixed.
+* AI units change their targets less often.
+* Attack on a stack shared by several factions affects only units of factions the attacker is at war with. Others are left untouched.
+* Enemy base holding only own or pact units can be captured by moving or airdropping into it.
+* Ships captured by Marine Detachment are moved to the attacker's tile.
+* Launcher accepts save file path with spaces.
+* thinker.ini
+  * Added settings for AI defense, march, travel risk, expansion, transports, probes, and terraforming. See comments in the file.
+  * Removed settings. Delete them from thinker_user.ini if you have them there: game warns about unknown settings at start.
+    * ai_terraforming_completion_bonus, ai_terraforming_fitnessMultiplier, ai_terraforming_committedTargetGainMargin
+    * ai_terraforming_baseNutrientThresholdRatio, ai_terraforming_baseNutrientCostMultiplier
+    * ai_terraforming_baseMineralThresholdRatio, ai_terraforming_baseMineralCostMultiplier
+    * ai_combat_priority_escape, ai_combat_priority_base_protection, ai_combat_priority_pod
+    * ai_combat_attack_bonus_alien_mind_worms, ai_combat_attack_bonus_alien_spore_launcher, ai_combat_attack_bonus_alien_fungal_tower, ai_combat_attack_bonus_hostile
+
 # Version 436
 
 * Temporary fix to increase assault combat unit production since their movement is delegated to Thinker after merge. 

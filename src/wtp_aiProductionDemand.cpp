@@ -83,13 +83,12 @@ void estimateProductionDemand(std::vector<CombatOption> const &options, robin_ho
 
 	for (AttackTarget const &attackTarget : aiData.attackTargets)
 	{
-		double requiredDamage = attackTarget.getRequiredDamage();
-		double remainingDamage = targetDamages.at(attackTarget.tile).remaining;
+		double remainingShare = targetDamages.at(attackTarget.tile).getRemainingShare();
 
-		if (requiredDamage <= 0.0 || remainingDamage <= 0.0)
+		if (remainingShare <= 0.0)
 			continue;
 
-		aiData.production.attackRequests.push_back({attackTarget, attackTarget.getCombatValue() * remainingDamage / requiredDamage});
+		aiData.production.attackRequests.push_back({attackTarget, attackTarget.getCombatValue() * remainingShare});
 
 	}
 
@@ -114,7 +113,7 @@ void estimateProductionDemand(std::vector<CombatOption> const &options, robin_ho
 	{
 		for (auto &[tile, defendData] : aiData.defendLocations)
 		{
-			if (!defendData.isSufficient())
+			if (!defendData.isProductionSufficient())
 			{
 				autoplay_journal_unfulfilled(aiFactionId, "defend", getX(tile), getY(tile), defendData.targetGain);
 			}

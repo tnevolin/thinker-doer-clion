@@ -379,7 +379,8 @@ int Task::execute(int vehicleId)
 	VEH *vehicle = getVehicle(vehicleId);
 	MAP *vehicleTile = getVehicleMapTile(vehicleId);
 
-	// a pod task is dropped before the vehicle moves if another vehicle has claimed the pod: it is moving there
+	// a pod task is dropped before the vehicle moves if another vehicle has claimed the pod: it is moving there or has it for the final target,
+	// as a vehicle that walks to a transport or rides it
 	// an attack on a target that is gone is dropped before the vehicle moves: its moves are left to the other tasks
 
 	if (pod && destination != nullptr && vehicleTile != destination)
@@ -388,7 +389,10 @@ int Task::execute(int vehicleId)
 
 		for (int otherVehicleId = 0; otherVehicleId < *VehCount; otherVehicleId++)
 		{
-			if (otherVehicleId != vehicleId && Vehs[otherVehicleId].faction_id == aiFactionId && isCombatVehicle(otherVehicleId) && getVehicleMoveToDestination(otherVehicleId) == destination)
+			if (otherVehicleId == vehicleId || Vehs[otherVehicleId].faction_id != aiFactionId || !isCombatVehicle(otherVehicleId))
+				continue;
+
+			if (getVehicleMoveToDestination(otherVehicleId) == destination || getVehicleTarget(otherVehicleId) == destination)
 			{
 				complete();
 				return EM_NEXT;
@@ -946,6 +950,33 @@ int Task::executeArtifactContribute(int vehicleId)
 
 }
 
+/*
+An attack outside a planned strike is made only if it pays against the defender it meets:
+the value of one kill times the chance to win, minus the expected loss of the attacker (a missile is lost whatever the outcome)
+and minus the retaliation the attack adds next turn (negative where the attack position is safer than where the attacker stands).
+The effect is the one the planning uses, with the actual defender instead of the average one.
+*/
+bool Task::isAttackPaying(int vehicleId, int defenderVehicleId, bool artillery) const
+{
+	if (planned || killValue <= 0.0 || defenderVehicleId < 0)
+		return true;
+
+	VEH &vehicle = Vehs[vehicleId];
+	VEH &defenderVehicle = Vehs[defenderVehicleId];
+
+	double combatEffect =
+		aiData.combatEffectTable.getUnitCombatEffect(vehicle.faction_id, vehicle.unit_id, defenderVehicle.faction_id, defenderVehicle.unit_id, artillery ? EM_ARTILLERY : EM_MELEE, destination, attackTarget)
+		* getVehicleStrenghtMultiplier(vehicleId) / getVehicleStrenghtMultiplier(defenderVehicleId)
+		* effectCoefficient
+	;
+
+	double winningProbability = getWinningProbability(combatEffect);
+	double loss = vehicle.is_missile() ? ownValue : (1.0 - winningProbability) * ownValue;
+
+	return killValue * winningProbability - loss - retaliationLoss > 0.0;
+
+}
+
 int Task::executeAttack(int vehicleId)
 {
 	debug("Task::executeAttack\n");
@@ -1013,6 +1044,17 @@ int Task::executeAttack(int vehicleId)
 		return EM_NEXT;
 	}
 
+	// the defender the engine sends against this attacker
+
+	int bestDefenderVehicleId = wtp_find_defender(defenderVehicleId, vehicleId, 0);
+
+	if (!isAttackPaying(vehicleId, bestDefenderVehicleId, false))
+	{
+		autoplay_journal_attack(vehicleId, "melee", "skip-not-paying", getX(attackTarget), getY(attackTarget), bestDefenderVehicleId);
+		complete();
+		return EM_NEXT;
+	}
+
 	// proceed with attack
 
 	autoplay_journal_attack(vehicleId, "melee", "attack", getX(attackTarget), getY(attackTarget), defenderVehicleId);
@@ -1071,6 +1113,19 @@ int Task::executeLongRangeFire(int vehicleId)
 		complete();
 		return EM_NEXT;
 
+	}
+
+	// an artillery duel risks the attacker: the defender the engine sends is the artillery of the stack if it has one
+	// a bombardment risks nothing
+
+	int defenderVehicleId = stack_attack_target(veh_at(getX(attackTarget), getY(attackTarget)), getVehicle(vehicleId)->faction_id);
+	int bestDefenderVehicleId = defenderVehicleId == -1 ? -1 : wtp_find_defender(defenderVehicleId, vehicleId, 1);
+
+	if (bestDefenderVehicleId >= 0 && can_arty(Vehs[bestDefenderVehicleId].unit_id, true) && !isAttackPaying(vehicleId, bestDefenderVehicleId, true))
+	{
+		autoplay_journal_attack(vehicleId, "fire", "skip-not-paying", getX(attackTarget), getY(attackTarget), bestDefenderVehicleId);
+		complete();
+		return EM_NEXT;
 	}
 
 	// long range fire
