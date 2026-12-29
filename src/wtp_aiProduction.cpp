@@ -2097,13 +2097,18 @@ void evaluateExpansionUnits()
 			if (isRaceLost(travelTime, expansionTileInfo.rivalTravelTime))
 				continue;
 			
+			// an enemy is around
+			
+			if (isBuildSiteEndangered(travelTime, expansionTileInfo.enemyTravelTime))
+				continue;
+			
 			// yield score
 			
 			double buildSiteBaseGain = expansionTileInfo.buildSiteBaseGain;
 			
 			// build gain
 			
-			double buildSiteBuildGain = getGainDelay(buildSiteBaseGain, travelTime) * getTravelRiskCoefficient(travelTime);
+			double buildSiteBuildGain = getGainDelay(buildSiteBaseGain, travelTime);
 			
 			// upkeep
 			
@@ -2581,7 +2586,7 @@ void evaluateConvoyUnits()
 			
 			// gain
 			
-			double gain = getGainDelay(convoyRequest.gain, travelTime) * getTravelRiskCoefficient(travelTime);
+			double gain = getGainDelay(convoyRequest.gain, travelTime);
 			
 			bestGain = std::max(bestGain, gain);
 			
@@ -2718,7 +2723,7 @@ void evaluatePodPoppingUnits()
 			if (isRaceLost(travelTime, podRequest.rivalTravelTime))
 				continue;
 			
-			podTravelTimeGains.push_back({travelTime, podRequest.gain * getTravelRiskCoefficient(travelTime)});
+			podTravelTimeGains.push_back({travelTime, podRequest.gain});
 
 		}
 

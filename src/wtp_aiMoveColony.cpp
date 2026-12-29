@@ -12,13 +12,6 @@
 
 std::vector<std::array<int, 2>> a1 = {{1, 2}};
 
-// YieldScore comparator
-
-bool compareYieldInfoByScoreAndResourceScore( YieldInfo &a,  YieldInfo &b)
-{
-    return a.score > b.score || (a.score == b.score && a.resourceScore > b.resourceScore);
-}
-
 // expansion data
 
 std::vector<TileExpansionInfo> tileExpansionInfos;
@@ -170,6 +163,48 @@ TileExpansionInfo &getTileExpansionInfo(MAP *tile)
 	return tileExpansionInfos.at(tile - *MapTiles);
 }
 
+/*
+Collects the vehicles that may attack a colony or a new base: aliens and factions at war with us.
+The ones in their bases stay there most of the time and do not count.
+*/
+static std::vector<int> getBuildSiteEnemyVehicleIds()
+{
+	std::vector<int> enemyVehicleIds;
+	
+	for (int vehicleId = 0; vehicleId < *VehCount; vehicleId++)
+	{
+		int factionId = Vehs[vehicleId].faction_id;
+		
+		if (factionId == aiFactionId || !isHostile(aiFactionId, factionId))
+			continue;
+		
+		if (!isMeleeVehicle(vehicleId) || getVehicleSpeed(vehicleId) <= 0)
+			continue;
+		
+		if (isVehicleOnTransport(vehicleId) || map_has_item(getVehicleMapTile(vehicleId), BIT_BASE_IN_TILE))
+			continue;
+		
+		enemyVehicleIds.push_back(vehicleId);
+		
+	}
+	
+	return enemyVehicleIds;
+	
+}
+
+/*
+An enemy that can get to the site within one turn after our arrival closes it: the longer the way the wider the area checked for enemies.
+A colony that arrives with no moves left founds the base a turn later, so without this turn an enemy could capture the base right after the founding.
+Times are counted in whole turns. An enemy gets closer by one turn at most while our colony does the same,
+so a site that is open when the colony sets off stays open until it arrives, unless a new enemy appears.
+*/
+bool isBuildSiteEndangered(double travelTime, double enemyTravelTime)
+{
+	constexpr double FOUNDING_TIME = 1.0;
+	constexpr double ROUNDING_ERROR = 1e-6;
+	return enemyTravelTime != INF && std::ceil(enemyTravelTime - ROUNDING_ERROR) <= std::ceil(travelTime - ROUNDING_ERROR) + FOUNDING_TIME;
+}
+
 void analyzeBasePlacementSites()
 {
 	std::vector<int> activeColonyVehicleIds;
@@ -200,6 +235,7 @@ void analyzeBasePlacementSites()
 	// populate buildSites
 	
 	std::vector<int> rivalVehicleIds = getRivalVehicleIds(true);
+	std::vector<int> enemyVehicleIds = getBuildSiteEnemyVehicleIds();
 	
 	for (MAP *tile = *MapTiles; tile < *MapTiles + *MapAreaTiles; tile++)
 	{
@@ -214,6 +250,7 @@ void analyzeBasePlacementSites()
 		
 		buildSites.push_back(tile);
 		tileExpansionInfo.rivalTravelTime = getRivalTravelTime(rivalVehicleIds, tile);
+		tileExpansionInfo.enemyTravelTime = getRivalTravelTime(enemyVehicleIds, tile);
 		
 		// base gain
 		
@@ -290,6 +327,19 @@ void analyzeBasePlacementSites()
 		
 	}
 		
+	// colonies on their way to a site that is still valid choose first, the others take from what is left
+	// otherwise a colony chosen earlier claims the site another one is already going to
+	
+	std::stable_partition
+	(
+		activeColonyVehicleIds.begin(), activeColonyVehicleIds.end(),
+		[](int vehicleId)
+		{
+			MAP *target = getVehicleTarget(vehicleId);
+			return target != nullptr && getTileExpansionInfo(target).validBuildSite;
+		}
+	);
+	
     // distribute colonies to build sites
 	
 	Profiling::start("distribute colonies", "moveColonyStrategy");
@@ -315,6 +365,7 @@ void analyzeBasePlacementSites()
 		
 		MAP *bestBuildSite = nullptr;
 		double bestBuildSiteScore = -DBL_MAX;
+		bool endangered = false;
 		
 		for (MAP *tile : buildSites)
 		{
@@ -366,7 +417,15 @@ void analyzeBasePlacementSites()
 			if (isRaceLost(travelTime, tileExpansionInfo.rivalTravelTime))
 				continue;
 			
-			double travelTimeCoefficient = getExponentialCoefficient(conf.ai_expansion_travel_time_scale, travelTime) * getTravelRiskCoefficient(travelTime);
+			// an enemy is around
+			
+			if (isBuildSiteEndangered(travelTime, tileExpansionInfo.enemyTravelTime))
+			{
+				endangered = true;
+				continue;
+			}
+			
+			double travelTimeCoefficient = getExponentialCoefficient(conf.ai_expansion_travel_time_scale, travelTime);
 			
 			// get combined score
 			
@@ -414,7 +473,19 @@ void analyzeBasePlacementSites()
 		// not found
 		
 		if (bestBuildSite == nullptr)
+		{
+			// enemies close the sites: wait in the nearest base
+			// without an order the default colony movement would go to such a site
+			
+			if (endangered)
+			{
+				MAP *nearestBase = getNearestFriendlyBase(vehicleId);
+				transitVehicle(Task(vehicleId, TT_HOLD, nearestBase == nullptr ? vehicleTile : nearestBase));
+			}
+			
 			continue;
+			
+		}
 		
 		// send colony
 		
@@ -447,7 +518,17 @@ void analyzeBasePlacementSites()
 		{
 			MAP *destination = destinations.at(destinationIndex);
 			
+			TileExpansionInfo &destinationExpansionInfo = getTileExpansionInfo(destination);
+			
 			double travelTime = getVehicleTravelTime(vehicleId, destination);
+			
+			// the site is closed for this colony: do not swap to it
+			
+			if (isRaceLost(travelTime, destinationExpansionInfo.rivalTravelTime) || isBuildSiteEndangered(travelTime, destinationExpansionInfo.enemyTravelTime))
+			{
+				travelTime = INF;
+			}
+			
 			travelTimes.at(destinations.size() * vehicleIndex + destinationIndex) = travelTime;
 			
 			debug
@@ -535,8 +616,7 @@ void analyzeBasePlacementSites()
 		size_t destinationIndex = vehicleDestinations.at(vehicleIndex);
 		MAP *destination = destinations.at(destinationIndex);
 
-		TaskType taskType = aiData.getTileInfo(destination).unfriendlyDangerZone ? TT_SKIP : TT_BUILD;
-		transitVehicle(Task(vehicleId, taskType, destination));
+		transitVehicle(Task(vehicleId, TT_BUILD, destination));
 		
 	}
 	
@@ -562,176 +642,152 @@ void analyzeBasePlacementSites()
 
 /**
 Computes build location future base gain.
+Simulates a normal development of the base with all tiles improved: citizens are added as the food allows, one tile each.
+The base keeps the balance between the growth and the resources by the required ratio of
+	<growth speed> / <resources>, where <growth speed> = <nutrient surplus> / <nutrient box size>.
+Gain is the average resources of the base in the last turns of the simulation.
+For a base with a slowing growth it is about the same as the infinite sum of its resources discounted with the simulation time scale.
 */
 double getBuildSiteBaseGain(MAP *buildSite)
 {
-	Profiling::start("summarize tile yield scores", "moveColonyStrategy");
-	
+	constexpr int SIMULATION_TURNS = 50;
+	constexpr int AVERAGING_TURNS = 20;
+
 	if constexpr (TRACE)
 	{
 		debug("getBuildSiteBaseGain %s\n", getLocationString(buildSite));
 	}
-	
+
 	// tile yieldInfos
-	
+
+	Profiling::start("summarize tile yield scores", "moveColonyStrategy");
+
 	std::vector<YieldInfo> yieldInfos;
-	
+
 	for (MAP *tile : buildSiteWorkTiles.at(buildSite))
 	{
 		TileExpansionInfo &tileExpansionInfo = getTileExpansionInfo(tile);
-		
-		// compute yieldInfo
-		
-		Resource &averageYield = tileExpansionInfo.estimatedYield;
-		double nutrientSurplus = averageYield.nutrient - static_cast<double>(Rules->nutrient_intake_req_citizen);
-		double mineralIntake = averageYield.mineral;
-		double energyIntake = averageYield.energy;
-		
+
+		Resource &estimatedYield = tileExpansionInfo.estimatedYield;
+		double nutrientSurplus = estimatedYield.nutrient - static_cast<double>(Rules->nutrient_intake_req_citizen);
+		double resourceScore = getResourceScore(estimatedYield.mineral, estimatedYield.energy);
+
 		// reduce value for tiles in existing base radius
-		
+
 		if (map_has_item(tile, BIT_BASE_RADIUS))
 		{
 			nutrientSurplus *= 0.75;
-			mineralIntake *= 0.75;
-			energyIntake *= 0.75;
+			resourceScore *= 0.75;
 		}
-		
-		// compute score
-		
-		double score = getResourceScore(nutrientSurplus, mineralIntake, energyIntake);
-		double resourceScore = getResourceScore(mineralIntake, energyIntake);
-		
-//		// bonus score for bonus resources
-//		
-//		score +=
-//			+ getNutrientBonus(tile)
-//			+ getMineralBonus(tile)
-//			+ getEnergyBonus(tile)
-//		;
-		
+
 		// add bonus for monolith as it does not need to be terraformed
-		
+
 		if (map_has_item(tile, BIT_MONOLITH))
 		{
-			score += 2.0;
 			resourceScore += 2.0;
 		}
-		
-		yieldInfos.push_back({tile, score, nutrientSurplus, resourceScore});
-		
+
+		yieldInfos.push_back({nutrientSurplus, resourceScore});
+
 	}
-	
+
 	Profiling::stop("summarize tile yield scores");
 
 	if (yieldInfos.empty())
 		return 0.0;
 
-	// sort scores
-	
-	Profiling::start("sort scores", "moveColonyStrategy");
-	std::sort(yieldInfos.begin(), yieldInfos.end(), compareYieldInfoByScoreAndResourceScore);
-	Profiling::stop("sort scores");
-	
+	Profiling::start("simulate base development", "moveColonyStrategy");
+
 	int nutrientCostFactor = mod_cost_factor(aiFactionId, RSC_NUTRIENT, -1);
-	
-	int popSize = 1;
-	int nutrientBoxSize = nutrientCostFactor * (1 + popSize);
+
+	int popSize = 0;
+	double nutrientBoxSize = 0.0;
 	double nutrientAccumulated = 0.0;
-	double totalBonus = 0.0;
-	int evaluationTurns = 50;
-	
-	double yieldScore = (popSize - 1) < static_cast<int>(yieldInfos.size()) ? yieldInfos.at(popSize - 1).score : 0.0;
-	double yieldNutrientSurplus = 0.5 * yieldScore / getResourceScore(1.0, 0.0, 0.0);
-	double yieldResourceScore = 0.5 * yieldScore;
-	double nutrientSurplus = static_cast<double>(ResInfo->base_sq.nutrient) + yieldNutrientSurplus;
-	double resourceScore = getResourceScore(ResInfo->base_sq.mineral, ResInfo->base_sq.energy) + yieldResourceScore;
-	
-	for (int turn = 0; turn < evaluationTurns; turn++)
+	double nutrientSurplus = static_cast<double>(ResInfo->base_sq.nutrient);
+	double resourceScore = getResourceScore(ResInfo->base_sq.mineral, ResInfo->base_sq.energy);
+	double resourceScoreSum = 0.0;
+
+	for (int turn = 0; turn < SIMULATION_TURNS; turn++)
 	{
-		nutrientAccumulated += nutrientSurplus;
-		totalBonus += resourceScore;
-		
-		if (nutrientAccumulated >= static_cast<double>(nutrientBoxSize))
+		// new citizen
+
+		if (nutrientAccumulated >= nutrientBoxSize && !yieldInfos.empty())
 		{
 			popSize++;
-			nutrientBoxSize = nutrientCostFactor * (1 + popSize);
+			nutrientBoxSize = static_cast<double>(nutrientCostFactor * (1 + popSize));
 			nutrientAccumulated = 0.0;
-			
-			yieldScore = (popSize - 1) < static_cast<int>(yieldInfos.size()) ? yieldInfos.at(popSize - 1).score : 0.0;
-			yieldNutrientSurplus = 0.5 * yieldScore / getResourceScore(1.0, 0.0, 0.0);
-			yieldResourceScore = 0.5 * yieldScore;
-			nutrientSurplus += yieldNutrientSurplus;
-			resourceScore += yieldResourceScore;
-			
+
+			// the most resources among the tiles keeping the required ratio, or the most nutrients if there are none
+
+			size_t bestIndex = 0;
+			bool bestAllowed = false;
+
+			for (size_t index = 0; index < yieldInfos.size(); index++)
+			{
+				YieldInfo const &yieldInfo = yieldInfos.at(index);
+				YieldInfo const &bestYieldInfo = yieldInfos.at(bestIndex);
+
+				double growthSpeed = (nutrientSurplus + yieldInfo.nutrientSurplus) / nutrientBoxSize;
+				bool allowed = growthSpeed >= conf.ai_expansion_required_growth_ratio * (resourceScore + yieldInfo.resourceScore);
+
+				bool better;
+				if (index == 0 || allowed != bestAllowed)
+				{
+					better = index == 0 || allowed;
+				}
+				else if (allowed)
+				{
+					better = std::make_pair(yieldInfo.resourceScore, yieldInfo.nutrientSurplus) > std::make_pair(bestYieldInfo.resourceScore, bestYieldInfo.nutrientSurplus);
+				}
+				else
+				{
+					better = std::make_pair(yieldInfo.nutrientSurplus, yieldInfo.resourceScore) > std::make_pair(bestYieldInfo.nutrientSurplus, bestYieldInfo.resourceScore);
+				}
+
+				if (better)
+				{
+					bestIndex = index;
+					bestAllowed = allowed;
+				}
+
+			}
+
+			nutrientSurplus += yieldInfos.at(bestIndex).nutrientSurplus;
+			resourceScore += yieldInfos.at(bestIndex).resourceScore;
+			yieldInfos.erase(yieldInfos.begin() + bestIndex);
+
 		}
-		
+
+		// base turn
+
+		nutrientAccumulated = std::max(0.0, nutrientAccumulated + nutrientSurplus);
+
+		if (turn >= SIMULATION_TURNS - AVERAGING_TURNS)
+		{
+			resourceScoreSum += resourceScore;
+		}
+
 	}
 
+	Profiling::stop("simulate base development");
+
+	double gain = resourceScoreSum / static_cast<double>(AVERAGING_TURNS);
+
 	// reduce gain for wasting land base tile resources
+
 	if (buildSite->is_land())
 	{
 		double baseTileWaste = getResourceScore(map_rainfall(buildSite), map_rockiness(buildSite), map_elevation(buildSite));
-		totalBonus -= baseTileWaste;
+		gain -= baseTileWaste / static_cast<double>(SIMULATION_TURNS);
 	}
 
-	double gain = (totalBonus / static_cast<double>(evaluationTurns)) * (1.0 + getExponentialCoefficient(aiData.developmentScale, evaluationTurns));
-	
-//	if (DEBUG)
-//	{
-//		debug("\tyieldInfos\n");
-//		
-//		for (YieldInfo &yieldInfo : yieldInfos)
-//		{
-//			debug
-//			(
-//				"\t\t%s"
-//				" score=%5.2f"
-//				" nutrientSurplus=%5.2f"
-//				" resourceScore=%5.2f"
-//				"\n"
-//				, getLocationString(yieldInfo.tile)
-//				, yieldInfo.score
-//				, yieldInfo.nutrientSurplus
-//				, yieldInfo.resourceScore
-//			);
-//			
-//		}
-//		
-//		/*
-//		debug
-//		(
-//			"\tmeanBaseGain=%5.2f"
-//			" averagePopGrowth=%5.2f"
-//			" averageResourceScore=%5.2f"
-//			" income=%5.2f"
-//			" incomeGrowth=%5.2f"
-//			" incomeGain=%5.2f"
-//			" incomeGrowthGain=%5.2f"
-//			" gain=%5.2f"
-//			"\n"
-//			, getMeanBaseGain(0)
-//			, averagePopGrowth
-//			, averageResourceScore
-//			, income
-//			, incomeGrowth
-//			, incomeGain
-//			, incomeGrowthGain
-//			, gain
-//		);
-//		*/
-//		debug
-//		(
-//			"\tmeanBaseGain=%5.2f"
-//			" gain=%5.2f"
-//			"\n"
-//			, getMeanBaseGain(0)
-//			, gain
-//		);
-//		
-//	}
-	
+	if constexpr (TRACE)
+	{
+		debug("\tpopSize=%d nutrientSurplus=%5.2f resourceScore=%5.2f gain=%5.2f\n", popSize, nutrientSurplus, resourceScore, gain);
+	}
+
 	return gain;
-	
+
 }
 
 /*
@@ -972,11 +1028,6 @@ bool isValidBuildSite(MAP *tile, int factionId)
 	// not blocked
 	
 	if (tileInfo.blocks.at(factionId))
-		return false;
-	
-	// not dangerous
-	
-	if (tileInfo.unfriendlyDangerZone)
 		return false;
 	
 	// don't build on edge
@@ -1518,7 +1569,7 @@ ResourceYield getImprovedYield(int baseId, MAP *tile, std::vector<FormerItem> co
 
 	for (FormerItem formerItem : actions)
 	{
-		applyTerraforming(tile, formerItem);
+		TileTerraformingInfo::applyTerraforming(tile, formerItem);
 	}
 
 	int nutrient = mod_crop_yield(aiFactionId, baseId, x, y, 0);

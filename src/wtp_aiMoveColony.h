@@ -38,8 +38,6 @@ double const PLACEMENT_CONGESTION[PLACEMENT_CONGESTION_PROXIMITY_MAX + 1] =
 
 struct YieldInfo
 {
-	MAP *tile;
-	double score;
 	double nutrientSurplus;
 	double resourceScore;
 };
@@ -59,6 +57,8 @@ struct TileExpansionInfo
 	double buildSiteScore = 0.0;
 	// the time the closest rival needs to get to the site
 	double rivalTravelTime = INF;
+	// the time the closest enemy needs to get to the site
+	double enemyTravelTime = INF;
 };
 
 // expansion data (accessible from other modules)
@@ -75,6 +75,7 @@ double getBuildSiteBaseGain(MAP *buildSite);
 //double getBuildSiteYieldScore(MAP *tile);
 double getBuildSitePlacementScore(MAP *tile);
 bool isValidBuildSite(MAP *tile, int factionId);
+bool isBuildSiteEndangered(double travelTime, double enemyTravelTime);
 bool isValidWorkTile(MAP *baseTile, MAP *workTile);
 int getBuildSiteNearestBaseRange(MAP *tile);
 int getNearestColonyRange(MAP *tile);

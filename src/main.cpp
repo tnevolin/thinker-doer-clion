@@ -1356,6 +1356,10 @@ int option_handler(void* user, const char* section, const char* name, const char
     {
         cf->ai_expansion_weight_deep = atof(value);
     }
+    else if (MATCH("ai_expansion_required_growth_ratio"))
+    {
+        cf->ai_expansion_required_growth_ratio = atof(value);
+    }
     else if (MATCH("ai_expansion_travel_time_scale"))
     {
         cf->ai_expansion_travel_time_scale = atof(value);
@@ -1547,10 +1551,6 @@ int option_handler(void* user, const char* section, const char* name, const char
     else if (MATCH("ai_defense_travel_time_scale"))
     {
         cf->ai_defense_travel_time_scale = atof(value);
-    }
-    else if (MATCH("ai_travel_risk_time_scale"))
-    {
-        cf->ai_travel_risk_time_scale = atof(value);
     }
     else if (MATCH("ai_race_travel_time_ratio"))
     {

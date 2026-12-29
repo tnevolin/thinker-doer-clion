@@ -1871,7 +1871,7 @@ void assignFormerOrders()
 				// former gain
 
 				double totalTime = conf.ai_terraforming_travel_time_multiplier * travelTime + static_cast<double>(terraformingTime);
-				double gain = getGainIncomeGrowth(terraformingRequest.incomeGain / totalTime) * getTravelRiskCoefficient(travelTime);
+				double gain = getGainIncomeGrowth(terraformingRequest.incomeGain / totalTime);
 
 				// stickiness: a former already traveling toward this exact tile gets a bonus so a
 				// competing tile has to be meaningfully better to redirect it, instead of winning on

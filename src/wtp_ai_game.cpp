@@ -3608,7 +3608,7 @@ The time is fractional and counts from the next move: what the vehicle reaches t
 */
 double getCombatTravelTimeCoefficient(double travelTime)
 {
-	return getExponentialCoefficient(conf.ai_combat_travel_time_scale, std::max(0.0, travelTime - 1.0)) * getTravelRiskCoefficient(travelTime);
+	return getExponentialCoefficient(conf.ai_combat_travel_time_scale, std::max(0.0, travelTime - 1.0));
 }
 
 /*
@@ -3636,16 +3636,7 @@ Steeper than the combat discount: a defender is wanted near the place it protect
 */
 double getDefenseTravelTimeCoefficient(double travelTime)
 {
-	return getExponentialCoefficient(conf.ai_defense_travel_time_scale, std::max(0.0, travelTime - 1.0)) * getTravelRiskCoefficient(travelTime);
-}
-
-/*
-The chance that a trip of this length is carried through: the longer it takes the more likely the target becomes obsolete or the vehicle is needed elsewhere.
-What the vehicle reaches this turn carries no risk.
-*/
-double getTravelRiskCoefficient(double travelTime)
-{
-	return getExponentialCoefficient(conf.ai_travel_risk_time_scale, std::max(0.0, travelTime - 1.0));
+	return getExponentialCoefficient(conf.ai_defense_travel_time_scale, std::max(0.0, travelTime - 1.0));
 }
 
 /*

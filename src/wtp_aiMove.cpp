@@ -995,17 +995,9 @@ MAP *getSafeLocation(int vehicleId, bool unfriendly)
 	MAP *vehicleTile = getVehicleMapTile(vehicleId);
 	int triad = vehicle.triad();
 	
-	// artifact
+	// artifact or colony
 	
-	if (!isArtifactVehicle(vehicleId))
-	{
-		Profiling::stop("- getSafeLocation");
-		return nullptr;
-	}
-	
-	// infantry chassis
-	
-	if (vehicle.chassis_type() != CHS_INFANTRY)
+	if (!(isArtifactVehicle(vehicleId) || isColonyVehicle(vehicleId)))
 	{
 		Profiling::stop("- getSafeLocation");
 		return nullptr;

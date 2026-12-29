@@ -8551,13 +8551,6 @@ bool isValidVehicleId(int vehicleId)
 	return vehicleId >= 0 && vehicleId < *VehCount;
 }
 
-// formally applies terraforming using terraform rules
-void applyTerraforming(MAP *tile, FormerItem action)
-{
-	tile->items |= Terraform[action].bit;
-	tile->items &= ~Terraform[action].bit_incompatible;
-}
-
 int getSupportCost(int factionId)
 {
 	int seSupportPending = Factions[factionId].SE_support_pending;

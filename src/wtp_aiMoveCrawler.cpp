@@ -2,6 +2,7 @@
 
 #include "wtp_aiMoveCrawler.h"
 
+#include <algorithm>
 #include <vector>
 
 #include "main.h"
@@ -293,6 +294,25 @@ void assignCrawlerOrders()
 	
 	debug("assignCrawlerOrders - %s\n", MFactions[aiFactionId].noun_faction);
 	
+	// crawlers on their way to a tile that is still valid choose first, the others take from what is left
+	// otherwise a crawler chosen earlier takes the tile another one is already going to
+	
+	std::stable_partition
+	(
+		crawlerIds.begin(), crawlerIds.end(),
+		[](int vehicleId)
+		{
+			MAP *target = getVehicleTarget(vehicleId);
+			
+			if (target == nullptr)
+				return false;
+			
+			TileConvoyInfo const &tileConvoyInfo = tileConvoyInfos.at(target - *MapTiles);
+			return tileConvoyInfo.available && tileConvoyInfo.baseid != -1 && isBaseSupportingCrawler(tileConvoyInfo.baseid);
+			
+		}
+	);
+	
 	// distribute orders
 	
 	robin_hood::unordered_flat_set<MAP *> assignments;
@@ -352,6 +372,14 @@ void assignCrawlerOrders()
 			// gain
 			
 			double gain = getGainDelay(tileConvoyInfo.gain, travelTime);
+			
+			// stickiness: the tile the crawler is already going to is kept unless another one is meaningfully better
+			
+			if (getVehicleTarget(vehicleId) == tile)
+			{
+				gain *= (1.0 + conf.ai_committedTargetGainMargin);
+			}
+			
 			debug("\t\tgain = %5.2f\n", gain);
 			
 			if (gain > bestTileGain)

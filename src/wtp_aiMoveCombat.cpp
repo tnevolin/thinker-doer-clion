@@ -317,7 +317,7 @@ void assignCombatVehicles()
 
 			double repairPriority = repairInfo.full ? conf.ai_combat_priority_repair : conf.ai_combat_priority_repair_partial;
 			double totalTime = std::max(1.0, travelTime + static_cast<double>(repairInfo.time));
-			double timeCoefficient = getExponentialCoefficient(conf.ai_combat_travel_time_scale, totalTime - 1.0) * getTravelRiskCoefficient(travelTime);
+			double timeCoefficient = getExponentialCoefficient(conf.ai_combat_travel_time_scale, totalTime - 1.0);
 
 			double gain = getGainBonus(repairInfo.full ? fullRepairBonus : partRepairBonus) * timeCoefficient * repairPriority;
 

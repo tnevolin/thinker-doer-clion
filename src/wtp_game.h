@@ -1501,7 +1501,6 @@ double getValueSum(robin_hood::unordered_flat_map<int, double> weights);
 bool isValidFactionId(int factionId);
 bool isValidUnitId(int unitId);
 bool isValidVehicleId(int vehicleId);
-void applyTerraforming(MAP *tile, FormerItem action);
 int getTileHQDistance(int factionId, int x, int y, int MAX_HQ_DISTANCE);
 int getBaseHQDistance(int baseId, int MAX_HQ_DISTANCE);
 

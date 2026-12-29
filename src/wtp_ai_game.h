@@ -1158,8 +1158,6 @@ double getBaseThreatTravelTimeCoefficient(double travelTime);
 double getBaseThreatApproachCoefficient(double approachTime);
 // the discount of a defender value by its travel time to the location it protects, shared by the movement and the production
 double getDefenseTravelTimeCoefficient(double travelTime);
-// the chance that a trip of this length is carried through, applies to all trips
-double getTravelRiskCoefficient(double travelTime);
 // the race against the vehicles of other factions for the pods or for the base sites
 std::vector<int> getRivalVehicleIds(bool baseSite);
 double getRivalTravelTime(std::vector<int> const &rivalVehicleIds, MAP const *tile);

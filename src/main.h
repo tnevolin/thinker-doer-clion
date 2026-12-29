@@ -515,6 +515,7 @@ struct Config {
     double ai_production_survival_effect_d;
     double ai_expansion_weight_deep;
     double ai_expansion_travel_time_scale;
+    double ai_expansion_required_growth_ratio;
     double ai_expansion_coastal_base_large;
     double ai_expansion_coastal_base_small;
     double ai_expansion_ocean_connection_base;
@@ -562,7 +563,6 @@ struct Config {
     double ai_base_threat_bombardment_rounds;
     double ai_combat_travel_time_scale;
     double ai_defense_travel_time_scale;
-    double ai_travel_risk_time_scale;
     double ai_race_travel_time_ratio;
     double ai_combat_priority_repair;
     double ai_combat_priority_repair_partial;
