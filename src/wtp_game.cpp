@@ -5408,11 +5408,11 @@ bool isPsiCombat(int attackerUnitId, int defenderUnitId)
 
 double getAlienTurnOffenseModifier()
 {
-	return (*CurrentTurn <= conf.native_weak_until_turn ? 1.0 / 3.0 : 1.0);
+	return (*CurrentTurn < conf.native_weak_until_turn ? 1.0 / 3.0 : 1.0);
 }
 double getAlienTurnDefenseModifier()
 {
-	return (*CurrentTurn <= conf.native_weak_until_turn ? 1.0 / 2.0 : 1.0);
+	return (*CurrentTurn < conf.native_weak_until_turn ? 1.0 / 2.0 : 1.0);
 }
 
 int getFactionMaintenance(int factionId)
@@ -6535,6 +6535,8 @@ The waypoints are saved with the game, so the target survives a reload.
 Returns nullptr if the vehicle has no target.
 */
 const int TARGET_WAYPOINT_INDEX = 3;
+// what the vehicle does at the target (TaskType) is kept in the waypoint before it, used only for a patrol with two points or more
+const int TARGET_TASK_TYPE_WAYPOINT_INDEX = 2;
 
 MAP *getVehicleTarget(int vehicleId)
 {
@@ -6555,7 +6557,22 @@ MAP *getVehicleTarget(int vehicleId)
 
 }
 
-void setVehicleTarget(int vehicleId, MAP const *target)
+/*
+What the vehicle does at its target (TaskType).
+Returns 0 (TT_NONE) if it is not known: there is no target or the game was saved without the task type.
+*/
+int getVehicleTargetTaskType(int vehicleId)
+{
+	VEH *vehicle = getVehicle(vehicleId);
+
+	if (vehicle->waypoint_count >= TARGET_TASK_TYPE_WAYPOINT_INDEX || getVehicleTarget(vehicleId) == nullptr)
+		return 0;
+
+	return std::max(0, static_cast<int>(vehicle->waypoint_x[TARGET_TASK_TYPE_WAYPOINT_INDEX]));
+
+}
+
+void setVehicleTarget(int vehicleId, MAP const *target, int taskType)
 {
 	VEH *vehicle = getVehicle(vehicleId);
 
@@ -6564,6 +6581,12 @@ void setVehicleTarget(int vehicleId, MAP const *target)
 
 	vehicle->waypoint_x[TARGET_WAYPOINT_INDEX] = target == nullptr ? -1 : getX(target);
 	vehicle->waypoint_y[TARGET_WAYPOINT_INDEX] = target == nullptr ? -1 : getY(target);
+
+	if (vehicle->waypoint_count >= TARGET_TASK_TYPE_WAYPOINT_INDEX)
+		return;
+
+	vehicle->waypoint_x[TARGET_TASK_TYPE_WAYPOINT_INDEX] = target == nullptr ? -1 : taskType;
+	vehicle->waypoint_y[TARGET_TASK_TYPE_WAYPOINT_INDEX] = -1;
 
 }
 

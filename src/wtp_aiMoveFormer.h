@@ -151,13 +151,16 @@ struct TerraformingOptionScore
 {
 	MAP *tile;
 	TERRAFORMING_OPTION const *option;
+	// all actions the option still needs
 	robin_hood::unordered_flat_set<FormerItem> actions;
+	// those of them that wait for a prerequisite
+	robin_hood::unordered_flat_set<FormerItem> unavailableActions;
 	double incomeGain;
 	// orders candidate sites only; never used as a value
 	double siteScore = 0.0;
 	int terraformingTime;
 
-	TerraformingOptionScore(MAP *_tile, TERRAFORMING_OPTION const *_option, robin_hood::unordered_flat_set<FormerItem> const& _actions, double _incomeGain);
+	TerraformingOptionScore(MAP *_tile, TERRAFORMING_OPTION const *_option, robin_hood::unordered_flat_set<FormerItem> const& _actions, robin_hood::unordered_flat_set<FormerItem> const& _unavailableActions, double _incomeGain);
 
 };
 
@@ -261,7 +264,7 @@ double getTerraformingResourceScore(double nutrient, double mineral, double ener
 double getTerraformingResourceScore(ResourceYield const &resourceYield);
 void removeUnusedBunkers();
 int getTerraformingTime(int vehicleId, MAP *tile, FormerItem action);
-void insertActionTerraformingRequests(MAP *tile, TERRAFORMING_OPTION const *option, robin_hood::unordered_flat_set<FormerItem> const& actions, double gain);
+void insertActionTerraformingRequests(MAP *tile, TERRAFORMING_OPTION const *option, robin_hood::unordered_flat_set<FormerItem> const& actions, robin_hood::unordered_flat_set<FormerItem> const& unavailableActions, double gain);
 double getCondenserGain(MAP *tile);
 double getEchelonMirrorGain(MAP *tile);
 double getAquiferGain(MAP *tile);

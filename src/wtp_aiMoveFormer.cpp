@@ -19,8 +19,8 @@ robin_hood::unordered_flat_set<MAP *> significantTerraformingRequestLocations;
 
 // TerraformingOptionScore
 
-TerraformingOptionScore::TerraformingOptionScore(MAP *_tile, TERRAFORMING_OPTION const *_option, robin_hood::unordered_flat_set<FormerItem> const &_actions, double _incomeGain)
-	: tile(_tile), option(_option), actions(_actions), incomeGain(_incomeGain)
+TerraformingOptionScore::TerraformingOptionScore(MAP *_tile, TERRAFORMING_OPTION const *_option, robin_hood::unordered_flat_set<FormerItem> const &_actions, robin_hood::unordered_flat_set<FormerItem> const &_unavailableActions, double _incomeGain)
+	: tile(_tile), option(_option), actions(_actions), unavailableActions(_unavailableActions), incomeGain(_incomeGain)
 {
 	this->terraformingTime = 0;
 	for (FormerItem action : actions)
@@ -1132,7 +1132,7 @@ void generateBaseConventionalTerraformingRequests(int baseId)
 			if (improvedTileGain < 0.0)
 				continue;
 
-			// factor average gain delay
+			// the tile keeps its present yield while it is being improved: only the added part is delayed
 
 			int terraformingTime = 0;
 			for (FormerItem action : actions)
@@ -1140,7 +1140,8 @@ void generateBaseConventionalTerraformingRequests(int baseId)
 				terraformingTime += Terraform[action].rate;
 			}
 			double averageTerraformingTime = static_cast<double>(terraformingTime) / static_cast<double>(actions.size());
-			improvedTileGain = getGainDelay(improvedTileGain, averageTerraformingTime);
+			double presentTileGain = computeWorkerGain(baseId, getTileResourceYield(tile, baseId));
+			improvedTileGain = presentTileGain + getGainDelay(improvedTileGain - presentTileGain, averageTerraformingTime);
 
 			// adjust score to preserve land rocky tiles
 			if (tileTerraformingInfo.landRocky && !option->rocky && static_cast<double>(tileTerraformingInfo.landRockyTileCount) < conf.ai_terraforming_land_rocky_tile_threshold)
@@ -1216,16 +1217,9 @@ void generateBaseConventionalTerraformingRequests(int baseId)
 				debug("\t\t%5.2f %-16s improvedTileYield={%d-%d-%d} preservationCoefficient=%5.2f\n", improvedTileGain, option->name, improvedTileYield.nutrient, improvedTileYield.mineral, improvedTileYield.energy, preservationCoefficient);
 			}
 
-			// 6. drop actions still blocked on a prerequisite - only what's actually doable now goes into the request
+			// 6. record all the actions left and their gain, with those still blocked on a prerequisite
 
-			for (FormerItem unavailableAction : unavailableActions)
-			{
-				actions.erase(unavailableAction);
-			}
-
-			// 7. record the final currently-available actions and their gain
-
-			terraformingOptionScores.emplace_back(tile, option, actions, improvedTileGain);
+			terraformingOptionScores.emplace_back(tile, option, actions, unavailableActions, improvedTileGain);
 
 		}
 
@@ -1354,7 +1348,7 @@ void generateBaseConventionalTerraformingRequests(int baseId)
 		if (position >= n)
 			break;
 
-		insertActionTerraformingRequests(baseTerraformingOptionScore.tile, baseTerraformingOptionScore.option, baseTerraformingOptionScore.actions, marginalGain);
+		insertActionTerraformingRequests(baseTerraformingOptionScore.tile, baseTerraformingOptionScore.option, baseTerraformingOptionScore.actions, baseTerraformingOptionScore.unavailableActions, marginalGain);
 
 		// lock in the improvement and the new baseline for the next candidate
 
@@ -1566,14 +1560,7 @@ void generateNetworkTerraformingRequest(MAP *tile)
 	*tile = originalState;
 	double gain = getNetworkGain(tile, originalState, improvedState);
 
-	// remove currently unavailable actions
-
-	for (FormerItem unavailableAction : unavailableActions)
-	{
-		actions.erase(unavailableAction);
-	}
-
-	insertActionTerraformingRequests(tile, nullptr, actions, gain);
+	insertActionTerraformingRequests(tile, nullptr, actions, unavailableActions, gain);
 
 	debug
 	(
@@ -1606,14 +1593,7 @@ void generateSensorTerraformingRequest(MAP *tile)
 
 	double gain = getSensorGain(tile);
 
-	// remove currently unavailable actions
-
-	for (FormerItem unavailableAction : unavailableActions)
-	{
-		actions.erase(unavailableAction);
-	}
-
-	insertActionTerraformingRequests(tile, nullptr, actions, gain);
+	insertActionTerraformingRequests(tile, nullptr, actions, unavailableActions, gain);
 
 }
 
@@ -1639,14 +1619,7 @@ void generateBunkerTerraformingRequest(MAP *tile)
 
 	double gain = getBunkerGain(tile);
 
-	// remove currently unavailable actions
-
-	for (FormerItem unavailableAction : unavailableActions)
-	{
-		actions.erase(unavailableAction);
-	}
-
-	insertActionTerraformingRequests(tile, nullptr, actions, gain);
+	insertActionTerraformingRequests(tile, nullptr, actions, unavailableActions, gain);
 
 }
 
@@ -1896,6 +1869,27 @@ void assignFormerOrders()
 
 		if (bestCombination.order == nullptr || bestRequest == nullptr)
 			break;
+
+		// road first: once the other improvements are built the road has no value of its own on this tile and would never be laid
+		// the road is among the requests only when it can be built now
+
+		if (bestRequest->action != FORMER_ROAD)
+		{
+			for (TerraformingRequest &terraformingRequest : terraformingRequests)
+			{
+				if (terraformingRequest.tile != bestRequest->tile || terraformingRequest.action != FORMER_ROAD)
+					continue;
+
+				if (!requestAssignments[terraformingRequest.tile][FORMER_ROAD].empty())
+					continue;
+
+				bestRequest = &terraformingRequest;
+				bestCombination.terraformingTime = getTerraformingTime(bestCombination.order->vehicleId, bestRequest->tile, FORMER_ROAD);
+				break;
+
+			}
+
+		}
 
 		// assign the best combination
 
@@ -2419,18 +2413,36 @@ int getTerraformingTime(int vehicleId, MAP *tile, FormerItem action)
 
 }
 
-void insertActionTerraformingRequests(MAP *tile, TERRAFORMING_OPTION const *option, robin_hood::unordered_flat_set<FormerItem> const& actions, double gain)
+/**
+Requests the actions of an improvement.
+The gain of the improvement is divided among all its actions in proportion to their construction time:
+every action brings the same gain per turn of work, so the formers are equally drawn to work on them in parallel.
+An action waiting for a prerequisite keeps its share but is not requested yet.
+*/
+void insertActionTerraformingRequests(MAP *tile, TERRAFORMING_OPTION const *option, robin_hood::unordered_flat_set<FormerItem> const& actions, robin_hood::unordered_flat_set<FormerItem> const& unavailableActions, double gain)
 {
 	// positive gain
 
 	if (gain <= 0.0)
 		return;
 
+	int totalTerraformingTime = 0;
+	for (FormerItem action : actions)
+	{
+		totalTerraformingTime += Terraform[action].rate;
+	}
+
+	if (totalTerraformingTime <= 0)
+		return;
+
 	// generate requests with distributed gain
 
 	for (FormerItem action : actions)
 	{
-		double incomeGain = gain / static_cast<double>(actions.size());
+		if (unavailableActions.contains(action))
+			continue;
+
+		double incomeGain = gain * static_cast<double>(Terraform[action].rate) / static_cast<double>(totalTerraformingTime);
 		terraformingRequests.emplace_back(tile, option, action, incomeGain);
 	}
 

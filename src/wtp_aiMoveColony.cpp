@@ -9,6 +9,7 @@
 #include "wtp_aiRoute.h"
 #include "wtp_aiMove.h"
 #include "wtp_aiMoveFormer.h"
+#include "wtp_autoplay.h"
 
 std::vector<std::array<int, 2>> a1 = {{1, 2}};
 
@@ -437,7 +438,7 @@ void analyzeBasePlacementSites()
 			
 			if (getVehicleTarget(vehicleId) == tile)
 			{
-				double marginCoefficient = 1.0 + conf.ai_committedTargetGainMargin;
+				double marginCoefficient = 1.0 + conf.ai_committedTargetGainMargin_colony;
 				buildSiteScore = buildSiteScore >= 0.0 ? buildSiteScore * marginCoefficient : buildSiteScore / marginCoefficient;
 			}
 			
@@ -617,6 +618,8 @@ void analyzeBasePlacementSites()
 		MAP *destination = destinations.at(destinationIndex);
 
 		transitVehicle(Task(vehicleId, TT_BUILD, destination));
+		
+		autoplay_journal_assignment("colony", vehicleId, getX(destination), getY(destination), getTileExpansionInfo(destination).buildSiteScore, travelTimes.at(destinations.size() * vehicleIndex + destinationIndex));
 		
 	}
 	

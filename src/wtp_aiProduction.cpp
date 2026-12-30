@@ -1793,8 +1793,9 @@ void evaluateDefensiveProbeUnits()
 			double unitProbeGain = techStealGain * winningProbability;
 			double probeGain = unitProbeGain * travelTimeCoefficient;
 			
-			double upkeep = getResourceScore(-getUnitSupport(unitId), 0.0);
-			double upkeepGain = getGainIncome(upkeep);
+			// upkeep
+			
+			double upkeepGain = getUnitSupportGain(baseId, unitId);
 			
 			// combined
 			
@@ -2112,7 +2113,7 @@ void evaluateExpansionUnits()
 			
 			// upkeep
 			
-			double upkeepGain = getGainTimeInterval(getGainIncome(getResourceScore(-getBaseNextUnitSupport(baseId, unitId), 0)), 0, travelTime);
+			double upkeepGain = getGainTimeInterval(getUnitSupportGain(baseId, unitId), 0, travelTime);
 			
 			// combine
 			
@@ -2470,8 +2471,7 @@ debug("extraFormerGains= %5.2f %5.2f %5.2f\n", extraFormerGains[0], extraFormerG
 		
 		// upkeep gain
 		
-		double upkeepIncome = getResourceScore(-static_cast<double>(getUnitSupport(unitId)), 0.0);
-		double upkeepGain = getGainIncome(upkeepIncome);
+		double upkeepGain = getUnitSupportGain(baseId, unitId);
 		
 		// gain
 		
@@ -2594,8 +2594,10 @@ void evaluateConvoyUnits()
 		
 		// gain
 		
+		// upkeep
+		
 		double incomeGain = bestGain;
-		double upkeepGain = getGainIncome(getResourceScore(-getUnitSupport(unitId), 0.0));
+		double upkeepGain = getUnitSupportGain(baseId, unitId);
 		double gain = incomeGain + upkeepGain;
 		
 		// priority
@@ -2751,7 +2753,7 @@ void evaluatePodPoppingUnits()
 
 		// upkeep
 		
-		double upkeepGain = getGainIncome(getResourceScore(-getUnitSupport(unitId), 0.0));
+		double upkeepGain = getUnitSupportGain(baseId, unitId);
 		
 		// combined
 		
@@ -2939,8 +2941,7 @@ void evaluateBaseDefenseUnits()
 			double unitProtectionGain = targetDefendData.targetGain * unitRelativeEfficiency;
 			double protectionGain = unitProtectionGain * travelTimeCoefficient;
 
-			double upkeep = getResourceScore(-getBaseNextUnitSupport(baseId, unitId), 0);
-			double upkeepGain = getGainIncome(upkeep);
+			double upkeepGain = getUnitSupportGain(baseId, unitId);
 
 			// combined
 
@@ -3065,8 +3066,7 @@ void evaluateBunkerDefenseUnits()
 			double unitProtectionGain = targetDefendData.targetGain * unitRelativeEfficiency;
 			double protectionGain = unitProtectionGain * travelTimeCoefficient;
 			
-			double upkeep = getResourceScore(-getBaseNextUnitSupport(baseId, unitId), 0);
-			double upkeepGain = getGainIncome(upkeep);
+			double upkeepGain = getUnitSupportGain(baseId, unitId);
 			
 			// combined
 			
@@ -3338,7 +3338,7 @@ void evaluateAttackUnits()
 
 		// upkeep
 
-		double upkeepGain = getGainIncome(getResourceScore(-getBaseNextUnitSupport(baseId, unitId), 0.0));
+		double upkeepGain = getUnitSupportGain(baseId, unitId);
 
 		// combined
 
@@ -4755,6 +4755,15 @@ int getBasePoliceExtraCapacity(int baseId)
 	
 }
 
+/**
+Computes the (negative) gain of supporting one more unit in the base.
+The base pays nothing while it has free support left, whatever the unit is for.
+*/
+double getUnitSupportGain(int baseId, int unitId)
+{
+	return getGainIncome(getResourceScore(-getBaseNextUnitSupport(baseId, unitId), 0.0));
+}
+
 double getItemPriority(int item, double gain)
 {
 	double cost = item >= 0 ? Units[item].cost : Facility[-item].cost;
@@ -4770,8 +4779,7 @@ double getBaseColonyUnitGain(int baseId, int unitId, double travelTime, double b
 	
 	// support
 	
-	double supportIncome = getResourceScore(-getUnitSupport(unitId), 0);
-	double supportGain = getGainTimeInterval(supportIncome, 0, travelTime);
+	double supportGain = getGainTimeInterval(getUnitSupportGain(baseId, unitId), 0, travelTime);
 	
 	// new base
 	

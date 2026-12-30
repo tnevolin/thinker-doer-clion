@@ -1158,6 +1158,14 @@ int option_handler(void* user, const char* section, const char* name, const char
     {
         cf->ai_committedTargetGainMargin = atof(value);
     }
+    else if (MATCH("ai_committedTargetGainMargin_colony"))
+    {
+        cf->ai_committedTargetGainMargin_colony = atof(value);
+    }
+    else if (MATCH("ai_committedTargetGainMargin_pod"))
+    {
+        cf->ai_committedTargetGainMargin_pod = atof(value);
+    }
     else if (MATCH("ai_combatEffectVerification"))
     {
         cf->ai_combatEffectVerification = atoi(value);
@@ -1583,6 +1591,18 @@ int option_handler(void* user, const char* section, const char* name, const char
     else if (MATCH("ai_march_commitment"))
     {
         cf->ai_march_commitment = atof(value);
+    }
+    else if (MATCH("ai_hunt_radius"))
+    {
+        cf->ai_hunt_radius = atoi(value);
+    }
+    else if (MATCH("ai_combat_alien_artillery_value"))
+    {
+        cf->ai_combat_alien_artillery_value = atof(value);
+    }
+    else if (MATCH("ai_combat_fungal_tower_value"))
+    {
+        cf->ai_combat_fungal_tower_value = atof(value);
     }
     else if (MATCH("ai_combat_advantage"))
     {

@@ -20,6 +20,21 @@ enum TaskType
 	TT_MELEE_ATTACK,			// 13
 	TT_ARTILLERY_ATTACK,		// 14
 	TT_CONVOY,					// 15
+	// what a combat vehicle goes to its target for: these are stored with the target only, the vehicle executes hold, move or attack
+	TT_DEFEND,					// 16
+	TT_COVER,					// 17
+	TT_GATHER,					// 18
+	TT_MARCH,					// 19
+	TT_WAIT,					// 20
+	TT_HUNT,					// 21
+	TT_POD,						// 22
+};
+
+// where a vehicle goes over several turns and what it does there
+struct VehicleTarget
+{
+	MAP const *tile = nullptr;
+	TaskType taskType = TT_NONE;
 };
 
 struct Task;
@@ -53,6 +68,8 @@ struct Task
 	bool transit = false;
 	// planning: where the vehicle goes over several turns, remembered for the next turn; nullptr if there is nothing to remember
 	MAP const *target = nullptr;
+	// what the vehicle goes to the target for, if it is more exact than the type
+	TaskType targetTaskType = TT_NONE;
 	// an attack in a planned strike: it is made whatever defender it meets
 	// any other attack is made only if it pays against the defender it meets: the value of one kill, the destruction gain of the attacker, the hasty weakening
 	bool planned = false;

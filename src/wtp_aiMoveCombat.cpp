@@ -27,6 +27,48 @@ void moveCombatStrategy()
 }
 
 /*
+Whether the target is hunted: approached by itself over several turns.
+It is an alien stack or a lone unit of an enemy faction in the open within ai_hunt_radius tiles from an own base.
+An enemy army is not hunted: it is met at the bases.
+*/
+static bool isHuntTarget(AttackTarget const &attackTarget)
+{
+	EnemyStackInfo const *stack = attackTarget.getStack();
+
+	if (stack == nullptr || attackTarget.isBase() || stack->tileBaseOrBunker || stack->tileAirbase || stack->baseRange > conf.ai_hunt_radius)
+		return false;
+
+	if (stack->alien)
+		return true;
+
+	// lone: no other enemy faction unit within this many tiles
+
+	constexpr int LONE_UNIT_RANGE = 3;
+
+	if (stack->vehiclePad0s.size() != 1)
+		return false;
+
+	for (auto const &[otherTile, otherStack] : aiData.enemyStacks)
+	{
+		if (otherTile != attackTarget.tile && !otherStack.alien && getRange(otherTile, attackTarget.tile) <= LONE_UNIT_RANGE)
+			return false;
+	}
+
+	return true;
+
+}
+
+/*
+Whether the vehicle is close enough to hunt the target: one that stays in place (alien artillery, a fungal tower) is worth any way the travel time discount leaves,
+one that moves is hunted from ai_hunt_radius tiles only.
+*/
+static bool isHuntedFrom(AttackTarget const &attackTarget, MAP const *tile)
+{
+	EnemyStackInfo const *stack = attackTarget.getStack();
+	return (stack->alien && !stack->alienMelee) || getRange(tile, attackTarget.tile) <= conf.ai_hunt_radius;
+}
+
+/*
 Assigns the vehicles to the combat requests every turn: the defended locations (bases and bunkers), the pods, the enemy stacks and bases to attack or capture and the repair and monolith places.
 The defended locations take their defenders first. The other requests compete for the vehicles left by one metric: the gain of the vehicle at the request discounted by the travel time.
 - The defenders of the plan are the garrisons (armored infantry without a weapon), which only defend, the scout patrols and the interceptors (isDefenseCandidateUnit).
@@ -62,7 +104,8 @@ Vehicles not needed anywhere are left to the other strategies.
   The attacks this turn count first.
   An empty base needs one capturer. An empty base an armed hostile vehicle can reach within a turn needs none: only an attack this turn captures it.
 - A target that is not struck this turn is not approached by itself: until the vehicle comes there the enemies move, die and get replaced.
-  The vehicle heads for a base instead, enemy or own, valued as one imagined base with all the enemy targets around it, their weight fading to nothing at the radius.
+  The exception is the hunt: an alien stack or a lone enemy unit in the open near an own base (isHuntTarget).
+  Otherwise the vehicle heads for a base instead, enemy or own, valued as one imagined base with all the enemy targets around it, their weight fading to nothing at the radius.
   The vehicle takes a part of every target it counts, so the targets take their attackers whatever base these head for.
   A base all its vehicles together do not cover gets none. The vehicles of an enemy base gather in an own base first and march from it once there are enough of them.
   A vehicle with no base to head for is left to the other strategies.
@@ -131,7 +174,8 @@ void assignCombatVehicles()
 
 	std::vector<CombatOption> options;
 
-	// the location a vehicle defended the last turn is its target
+	// the location a vehicle defended the last turn is its target with the defend task type
+	// the other targets are not defended: a pod, an enemy, a base the vehicle covers as a mobile reserve
 	// no vehicle has a target in a save made without them: then a vehicle defends the location it moves to or stands at
 	// a new vehicle has no target yet: it is free for the location it was built for
 
@@ -140,7 +184,10 @@ void assignCombatVehicles()
 	auto getDefendedLocation = [&](int vehicleId) -> MAP const *
 	{
 		if (targetsRemembered)
-			return getVehicleTarget(vehicleId);
+		{
+			int taskType = getVehicleTargetTaskType(vehicleId);
+			return taskType == TT_DEFEND || taskType == TT_NONE ? getVehicleTarget(vehicleId) : nullptr;
+		}
 
 		MAP const *destination = getVehicleMoveToDestination(vehicleId);
 		return destination != nullptr ? destination : getVehicleMapTile(vehicleId);
@@ -222,12 +269,11 @@ void assignCombatVehicles()
 
 				double gain = podRequest.gain * travelTimeCoefficient;
 
-				// stickiness: a vehicle already moving to this pod gets a bonus so a competing request has to be meaningfully better
-				// to redirect it, otherwise the far pods rotate between the vehicles and nobody arrives
+				// stickiness: a vehicle already moving to this pod gets a bonus over the competing requests
 
 				if (getVehicleTarget(vehicleId) == podRequest.tile)
 				{
-					gain *= (1.0 + conf.ai_committedTargetGainMargin);
+					gain *= (1.0 + conf.ai_committedTargetGainMargin_pod);
 				}
 
 				options.push_back({vehicleId, nullptr, -1, &podRequest, travelTime, travelTimeCoefficient, gain});
@@ -378,10 +424,17 @@ void assignCombatVehicles()
 	std::vector<CombatOption> areaOptions;
 
 	robin_hood::unordered_flat_set<MAP const *> attackTargetTiles;
+	robin_hood::unordered_flat_set<MAP const *> huntTargetTiles;
 
 	for (AttackTarget const &attackTarget : aiData.attackTargets)
 	{
 		attackTargetTiles.insert(attackTarget.tile);
+
+		if (isHuntTarget(attackTarget))
+		{
+			huntTargetTiles.insert(attackTarget.tile);
+		}
+
 	}
 
 	for (int vehicleId : aiData.combatVehicleIds)
@@ -576,6 +629,8 @@ void assignCombatVehicles()
 			// another stack counts for a march only, an alien one does not count at all
 
 			areaOnly =
+				!(huntTargetTiles.contains(attackTarget.tile) && isHuntedFrom(attackTarget, getVehicleMapTile(vehicleId)))
+				&&
 				!stack->tileBaseOrBunker
 				&&
 				stack->tile->owner != aiFactionId
@@ -732,7 +787,10 @@ void assignCombatVehicles()
 		int vehicleId = assignedOption.vehicleId;
 		MAP const *destination = assignedOption.defendData->tile;
 
-		if (!transitVehicle(Task(vehicleId, TT_HOLD, destination)))
+		Task defendTask(vehicleId, TT_HOLD, destination);
+		defendTask.targetTaskType = TT_DEFEND;
+
+		if (!transitVehicle(defendTask))
 		{
 			deleteVehicleTasks(vehicleId);
 			return false;
@@ -1219,14 +1277,17 @@ void assignCombatVehicles()
 		if (option.podRequest != nullptr)
 		{
 			task.target = option.podRequest->tile;
+			task.targetTaskType = TT_POD;
 		}
 		else if (option.attackedTarget != nullptr && task.type != TT_MELEE_ATTACK && task.type != TT_ARTILLERY_ATTACK)
 		{
 			task.target = option.attackedTarget->tile;
+			task.targetTaskType = option.attackTaskType;
 		}
 		else if (option.marchTile != nullptr)
 		{
 			task.target = option.marchTile;
+			task.targetTaskType = option.marchTaskType;
 		}
 
 		setTask(task);
@@ -1782,6 +1843,8 @@ void assignCombatVehicles()
 			MAP const *tile;
 			// nullptr for an own base
 			AttackTarget const *attackTarget;
+			// a single enemy stack in the open: approached directly and valued without the area around
+			bool hunt = false;
 		};
 
 		struct MarchWeight
@@ -1826,6 +1889,10 @@ void assignCombatVehicles()
 
 		double const marchRadius = conf.ai_march_radius;
 
+		// a hunted target takes vehicles until they are expected to destroy this part of it: one vehicle with a good chance to win or two with a fair one
+
+		constexpr double HUNT_COVERAGE = 0.8;
+
 		auto getMarchWeight = [&](MAP const *tile1, MAP const *tile2)
 		{
 			double range = static_cast<double>(getRange(tile1, tile2));
@@ -1852,6 +1919,11 @@ void assignCombatVehicles()
 			if (attackTarget.isBase())
 			{
 				marchCenters.push_back({attackTarget.tile, &attackTarget});
+			}
+			else if (huntTargetTiles.contains(attackTarget.tile))
+			{
+				marchCenters.push_back({attackTarget.tile, &attackTarget, true});
+				initialMarchDamages.back().remaining -= (1.0 - HUNT_COVERAGE) * initialMarchDamages.back().required;
 			}
 
 		}
@@ -1916,6 +1988,39 @@ void assignCombatVehicles()
 			value.gain = value.damage * (destroyValue / std::max(1.0, value.units) + (captureValue + value.presence * noCaptureValue) / (value.units + 1.0)) - loss;
 
 			return value;
+
+		};
+
+		// the weight of an alien stack for an own base: aliens wander until they meet something to attack, so their threat to the base falls sharply with their approach time
+		// an alien this many turns away or farther does not count; alien artillery is no threat to a base at any distance
+
+		constexpr double ALIEN_COVER_TIME = 4.0;
+
+		std::map<std::pair<int, int>, double> alienCoverWeights;
+
+		auto getAlienCoverWeight = [&](int center, MarchTarget const &target)
+		{
+			auto [iterator, inserted] = alienCoverWeights.emplace(std::make_pair(center, target.index), 0.0);
+
+			if (!inserted)
+				return iterator->second;
+
+			double approachTime = INF;
+
+			for (int alienVehiclePad0 : target.option->attackedTarget->getStack()->vehiclePad0s)
+			{
+				int alienVehicleId = getVehicleIdByPad0(alienVehiclePad0);
+
+				if (alienVehicleId == -1 || !isMeleeVehicle(alienVehicleId))
+					continue;
+
+				approachTime = std::min(approachTime, getVehicleApproachTime(alienVehicleId, marchCenters.at(center).tile));
+
+			}
+
+			iterator->second = approachTime >= ALIEN_COVER_TIME ? 0.0 : getBaseThreatApproachCoefficient(approachTime);
+
+			return iterator->second;
 
 		};
 
@@ -1986,7 +2091,10 @@ void assignCombatVehicles()
 		{
 			int vehicleId = marchVehicle.vehicleId;
 			int triad = getVehicle(vehicleId)->triad();
-			MAP const *lastTarget = getVehicleTarget(vehicleId);
+
+			// a pod near a base does not commit the vehicle to the base
+
+			MAP const *lastTarget = getVehicleTargetTaskType(vehicleId) == TT_POD ? nullptr : getVehicleTarget(vehicleId);
 
 			for (int center = 0; center < static_cast<int>(marchCenters.size()); center++)
 			{
@@ -2008,6 +2116,19 @@ void assignCombatVehicles()
 					if (choice.option == nullptr)
 						continue;
 
+					if (marchCenter.hunt)
+					{
+						// a target attackable this turn has its attack task
+
+						if (choice.option->exact || !isHuntedFrom(*marchCenter.attackTarget, getVehicleMapTile(vehicleId)))
+							continue;
+
+						// a vehicle keeps its target, also when the target has moved a tile
+
+						choice.commitment = lastTarget != nullptr && getRange(lastTarget, marchCenter.tile) <= 1 ? 1.0 : 0.0;
+
+					}
+
 				}
 
 				MAP const *centerPosition = choice.option == nullptr ? marchCenter.tile : choice.option->attackPosition;
@@ -2019,7 +2140,15 @@ void assignCombatVehicles()
 					if (choice.option == nullptr && target.units == 0.0)
 						continue;
 
+					if (marchCenter.hunt && target.option != choice.option)
+						continue;
+
 					double weight = getMarchWeight(marchCenter.tile, target.option->attackedTarget->tile);
+
+					if (choice.option == nullptr && target.option->attackedTarget->getStack()->alien)
+					{
+						weight = std::min(weight, getAlienCoverWeight(center, target));
+					}
 
 					if (weight <= 0.0)
 						continue;
@@ -2105,6 +2234,14 @@ void assignCombatVehicles()
 				{
 					minCaptureCoverage = std::min(minCaptureCoverage, choice->captureCoverage);
 				}
+			}
+
+			if (!choices.empty() && marchCenters.at(choices.front()->center).hunt)
+			{
+				// a single mobile alien is hunted one by one: it hardly heals; a fungal tower heals every turn and a faction unit may, so they need enough vehicles at once
+
+				EnemyStackInfo const *stack = marchCenters.at(choices.front()->center).attackTarget->getStack();
+				return (stack->alien && !stack->alienFungalTower && stack->vehiclePad0s.size() == 1) || coverage >= HUNT_COVERAGE;
 			}
 
 			if (!choices.empty() && marchCenters.at(choices.front()->center).attackTarget != nullptr)
@@ -2258,7 +2395,7 @@ void assignCombatVehicles()
 
 		robin_hood::unordered_flat_map<int, MAP const *> waitingTargetTiles;
 
-		auto addMarchTask = [&](MarchVehicle const &marchVehicle, Task task, char const *marchName)
+		auto addMarchTask = [&](MarchVehicle const &marchVehicle, Task task, TaskType marchTaskType)
 		{
 			int vehicleId = marchVehicle.vehicleId;
 			MAP const *centerTile = marchCenters.at(marchVehicle.choice->center).tile;
@@ -2272,13 +2409,13 @@ void assignCombatVehicles()
 			}
 
 			CombatOption marchOption = {vehicleId, nullptr, -1, nullptr, getMarchValue(*marchVehicle.choice).travelTime, 1.0, marchVehicle.gain};
-			marchOption.marchName = marchName;
+			marchOption.marchTaskType = marchTaskType;
 			marchOption.marchTile = centerTile;
 			marchOptions.push_back(marchOption);
 
 			addPoolTask(marchOptions.back(), task, marchVehicle.gain);
 
-			debug("\t[%4d] march task %s -> %s at %s %s gain=%5.2f\n", vehicleId, getLocationString(getVehicleMapTile(vehicleId)), getLocationString(centerTile), getLocationString(task.destination), marchName, marchVehicle.gain);
+			debug("\t[%4d] march task %s -> %s at %s %s gain=%5.2f\n", vehicleId, getLocationString(getVehicleMapTile(vehicleId)), getLocationString(centerTile), getLocationString(task.destination), Task::getTaskTypeName(marchTaskType), marchVehicle.gain);
 
 		};
 
@@ -2303,10 +2440,21 @@ void assignCombatVehicles()
 			{
 				for (MarchVehicle const *marchVehicle : vehicles)
 				{
-					addMarchTask(*marchVehicle, Task(marchVehicle->vehicleId, getVehicleMapTile(marchVehicle->vehicleId) == marchCenter.tile ? TT_HOLD : TT_MOVE, marchCenter.tile), "cover");
+					addMarchTask(*marchVehicle, Task(marchVehicle->vehicleId, getVehicleMapTile(marchVehicle->vehicleId) == marchCenter.tile ? TT_HOLD : TT_MOVE, marchCenter.tile), TT_COVER);
 				}
 
 				autoplay_journal_march(aiFactionId, getX(marchCenter.tile), getY(marchCenter.tile), true, static_cast<int>(vehicles.size()), 0, 0.0, 0.0, false);
+
+				continue;
+
+			}
+
+			if (marchCenter.hunt)
+			{
+				for (MarchVehicle const *marchVehicle : vehicles)
+				{
+					addMarchTask(*marchVehicle, Task(marchVehicle->vehicleId, TT_MOVE, marchVehicle->choice->option->attackPosition), TT_HUNT);
+				}
 
 				continue;
 
@@ -2434,11 +2582,11 @@ void assignCombatVehicles()
 				{
 					if (option.exact)
 					{
-						addMarchTask(*marchVehicle, Task(vehicleId, TT_HOLD, vehicleTile), "wait");
+						addMarchTask(*marchVehicle, Task(vehicleId, TT_HOLD, vehicleTile), TT_WAIT);
 					}
 					else
 					{
-						addMarchTask(*marchVehicle, Task(vehicleId, TT_MOVE, option.attackPosition), "march");
+						addMarchTask(*marchVehicle, Task(vehicleId, TT_MOVE, option.attackPosition), TT_MARCH);
 					}
 				}
 				else
@@ -2447,11 +2595,11 @@ void assignCombatVehicles()
 
 					if (gatheringTile == nullptr || vehicleTile == gatheringTile || acrossSea)
 					{
-						addMarchTask(*marchVehicle, Task(vehicleId, TT_HOLD, vehicleTile), "gather");
+						addMarchTask(*marchVehicle, Task(vehicleId, TT_HOLD, vehicleTile), TT_GATHER);
 					}
 					else
 					{
-						addMarchTask(*marchVehicle, Task(vehicleId, TT_MOVE, gatheringTile), "gather");
+						addMarchTask(*marchVehicle, Task(vehicleId, TT_MOVE, gatheringTile), TT_GATHER);
 					}
 				}
 
@@ -2740,6 +2888,7 @@ void assignCombatVehicles()
 		// the target remembered is that of the terminal task
 
 		MAP const *target = nullptr;
+		TaskType targetTaskType = TT_NONE;
 
 		while (hasTask(vehicleId))
 		{
@@ -2778,6 +2927,7 @@ void assignCombatVehicles()
 				{
 					occupied = true;
 					target = task.target;
+					targetTaskType = task.targetTaskType;
 				}
 			}
 
@@ -2805,6 +2955,7 @@ void assignCombatVehicles()
 
 				occupied = true;
 				target = task.target;
+				targetTaskType = task.targetTaskType;
 
 			}
 
@@ -2860,7 +3011,7 @@ void assignCombatVehicles()
 
 		if (!defenderVehicleIds.contains(vehicleId))
 		{
-			aiData.vehicleTargets[Vehs[vehicleId].pad_0] = target;
+			aiData.vehicleTargets[Vehs[vehicleId].pad_0] = {target, targetTaskType};
 		}
 
 	}
@@ -2882,7 +3033,7 @@ void assignCombatVehicles()
 
 		autoplay_journal_assignment
 		(
-			option->marchTile != nullptr ? option->marchName : option->podRequest != nullptr ? "pod" : option->repairTile != nullptr ? "repair" : plannedVehicleIds.contains(vehicleId) ? "strike" : option->attackedTarget->getStack() == nullptr ? "capture" : "attack"
+			option->marchTile != nullptr ? Task::getTaskTypeName(option->marchTaskType) : option->podRequest != nullptr ? "pod" : option->repairTile != nullptr ? "repair" : plannedVehicleIds.contains(vehicleId) ? "strike" : option->attackedTarget->getStack() == nullptr ? "capture" : "attack"
 			, vehicleId, getX(destination), getY(destination), poolTopGains.at(vehicleId), option->travelTime
 		);
 

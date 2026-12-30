@@ -62,7 +62,8 @@ void moveStrategy()
 	for (int vehicleId : aiData.vehicleIds)
 	{
 		auto targetIterator = aiData.vehicleTargets.find(getVehicle(vehicleId)->pad_0);
-		setVehicleTarget(vehicleId, targetIterator == aiData.vehicleTargets.end() ? nullptr : targetIterator->second);
+		VehicleTarget vehicleTarget = targetIterator == aiData.vehicleTargets.end() ? VehicleTarget() : targetIterator->second;
+		setVehicleTarget(vehicleId, vehicleTarget.tile, vehicleTarget.taskType);
 	}
 	
 	Profiling::stop("moveStrategy");
@@ -275,7 +276,7 @@ Returns true on successful task creation.
 bool transitVehicle(Task  task)
 {
 	int vehicleId = task.getVehicleId();
-	aiData.vehicleTargets[getVehicle(vehicleId)->pad_0] = task.getDestination();
+	aiData.vehicleTargets[getVehicle(vehicleId)->pad_0] = {task.getDestination(), task.targetTaskType == TT_NONE ? task.type : task.targetTaskType};
 	VEH *vehicle = getVehicle(vehicleId);
 	MAP *vehicleTile = getVehicleMapTile(vehicleId);
 	MAP *destination = task.getDestination();

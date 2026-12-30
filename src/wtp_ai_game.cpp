@@ -321,6 +321,7 @@ MoraleShiftStatistics moraleShiftStatistics[3][2];
 Computes combat effect using battle_compute.
 The effect is neutral to the initial morale: battle_compute multiplies the strength of each side by its morale factor, the factors of the initial morale of the vehicles are removed here.
 The initial morale is applied per vehicle.
+The early alien weakness is included here: the engine applies it in the battle itself, not in battle_compute. It does not apply it to the bombardment.
 Creates fake vehicles using units and optionally battle tile.
 */
 double CombatEffectTable::computeUnitCombatEffect(int attackerFactionId, int attackerUnitId, int defenderFactionId, int defenderUnitId, EngagementMode engagementMode, MAP const *attackerTile, MAP const *defenderTile)
@@ -408,6 +409,17 @@ double CombatEffectTable::computeUnitCombatEffect(int attackerFactionId, int att
 	}
 	else
 	{
+		// early alien weakness
+
+		if (attackerFactionId == 0)
+		{
+			attackerStrengthNeutral *= getAlienTurnOffenseModifier();
+		}
+		if (defenderFactionId == 0)
+		{
+			defenderStrengthNeutral *= getAlienTurnDefenseModifier();
+		}
+
 		// mutual fight combat effect: the attacker efficiency
 		combatEffect = getEfficiency(attackerStrengthNeutral, defenderStrengthNeutral);
 	}
@@ -3270,6 +3282,14 @@ double getVehicleDestructionGain(int vehicleId)
 {
 	VEH &vehicle = Vehs[vehicleId];
 	
+	// a fungal tower does not attack and nobody paid for it, but near a base it blocks its tile and spreads fungus: it is worth a part of the base
+	
+	if (vehicle.unit_id == BSC_FUNGAL_TOWER)
+	{
+		bool nearBase = aiData.getVehicleTileInfo(vehicleId).nearestBaseRanges.at(TRIAD_AIR).value <= conf.ai_hunt_radius;
+		return nearBase ? conf.ai_combat_fungal_tower_value * aiData.factionInfos.at(aiFactionId).averageBaseValue : 0.0;
+	}
+	
 	double vehicleDestructionGain = aiData.unitDestructionGains.at(vehicle.unit_id);
 	
 	// increase destruction gain for damaged vehicle preventing it from healing
@@ -3294,6 +3314,13 @@ double getVehicleDestructionGain(int vehicleId)
 		if (isCombatVehicle(vehicleId))
 		{
 			vehicleDestructionGain *= 1.0 + conf.ai_base_threat_kill_weight * getBaseThreatApproachCoefficient(travelTime);
+		}
+		
+		// alien artillery near a base stays there and destroys the improvements: they are worth a part of the base
+		
+		if (vehicle.faction_id == 0 && isLandArtilleryVehicle(vehicleId) && tileInfo.nearestBaseRanges.at(TRIAD_AIR).value <= conf.ai_hunt_radius)
+		{
+			vehicleDestructionGain += conf.ai_combat_alien_artillery_value * aiData.factionInfos.at(aiFactionId).averageBaseValue;
 		}
 		
 	}

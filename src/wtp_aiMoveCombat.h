@@ -81,7 +81,7 @@ struct CombatOption
 	bool capturer = false;
 	// the march: the base the vehicle heads for and what it does this turn, for the journal; nullptr for the other requests
 	MAP const *marchTile = nullptr;
-	char const *marchName = nullptr;
+	TaskType marchTaskType = TT_NONE;
 };
 
 // what a target still needs: the defenders the attackers are still to destroy and, for a guarded base, one more vehicle to capture it

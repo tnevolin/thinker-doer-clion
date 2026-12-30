@@ -154,6 +154,7 @@ double getBaseProportionalBudgetIntake2Gain(int baseId, int delay, double propor
 //=======================================================
 
 int getBasePoliceExtraCapacity(int baseId);
+double getUnitSupportGain(int baseId, int unitId);
 double getItemPriority(int item, double gain);
 double getBaseColonyUnitGain(int baseId, int unitId, double travelTime, double buildSiteScore);
 double getBasePoliceGain(int baseId, bool police2x);

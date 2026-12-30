@@ -26,6 +26,13 @@ static char const *taskTypeNames[]
 	"MELE",				// 13
 	"ARTI",				// 14
 	"CONV",				// 15
+	"defend",			// 16
+	"cover",			// 17
+	"gather",			// 18
+	"march",			// 19
+	"wait",				// 20
+	"hunt",				// 21
+	"pod",				// 22
 };
 
 // TaskHeap

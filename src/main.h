@@ -471,6 +471,8 @@ struct Config {
     double ai_statistics_base_growth_a;
     double ai_statistics_base_growth_b;
     double ai_committedTargetGainMargin;
+    double ai_committedTargetGainMargin_colony = 0.25;
+    double ai_committedTargetGainMargin_pod = 0.0;
     int ai_combatEffectVerification = 0;
     int ai_experimentFaction = 0;
     double ai_citizen_income;
@@ -571,6 +573,9 @@ struct Config {
     int ai_combat_target_budget = 60;
     double ai_march_radius = 9.0;
     double ai_march_commitment = 0.7;
+    int ai_hunt_radius = 4;
+    double ai_combat_alien_artillery_value = 0.5;
+    double ai_combat_fungal_tower_value = 0.2;
     double ai_combat_advantage;
     int ai_combat_field_attack_base_proximity_scale;
     double ai_combat_strength_increase_value;

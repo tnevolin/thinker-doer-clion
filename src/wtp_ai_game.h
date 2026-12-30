@@ -1075,8 +1075,8 @@ struct Data
 	robin_hood::unordered_flat_map<int, TaskHeap> tasks;
 	// pad_0 of the vehicles that were given a task this turn, including the ones that completed it
 	robin_hood::unordered_flat_set<int> taskedVehiclePad0s;
-	// the final targets chosen this turn, by pad_0; they are stored in the vehicles once all are chosen: until then the vehicles keep those of the last turn
-	robin_hood::unordered_flat_map<int, MAP const *> vehicleTargets;
+	// the final targets chosen this turn and what the vehicle does there, by pad_0; they are stored in the vehicles once all are chosen: until then the vehicles keep those of the last turn
+	robin_hood::unordered_flat_map<int, VehicleTarget> vehicleTargets;
 	Production production;
 	int netIncome;
 	int grossIncome;

@@ -3913,12 +3913,11 @@ static robin_hood::unordered_flat_map<int, int> getFungalPopWormCounts()
 /*
 The alien floor: every base faces at least ai_base_threat_alien_floor random aliens, so a base is never left without a defender.
 The other attackers and the fungal pop worms count toward it: the floor only tops the threat up to that count.
-The floor aliens have the alien morale and the early alien weakness, and they are shaped with the rest of the threat.
+The floor aliens have the alien morale, and they are shaped with the rest of the threat.
 */
 static void addAlienFloorThreats(robin_hood::unordered_flat_map<int, int> const &fungalPopWormCounts)
 {
 	double moraleMultiplier = getAlienMoraleMultiplier();
-	double gameTurnCoefficient = getAlienTurnOffenseModifier();
 
 	for (auto &[tile, defendData] : aiData.defendLocations)
 	{
@@ -3945,7 +3944,7 @@ static void addAlienFloorThreats(robin_hood::unordered_flat_map<int, int> const 
 			continue;
 
 		int alienUnitId = tileInfo.ocean ? BSC_ISLE_OF_THE_DEEP : BSC_MIND_WORMS;
-		defendData.addAttackerUnit(0, alienUnitId, (floorCount - count) * gameTurnCoefficient, 1.0, moraleMultiplier);
+		defendData.addAttackerUnit(0, alienUnitId, floorCount - count, 1.0, moraleMultiplier);
 
 	}
 
@@ -3957,7 +3956,6 @@ Adds the fungal pop worms to the threat of the bases. They come with a known siz
 static void addFungalPopThreats(robin_hood::unordered_flat_map<int, int> const &fungalPopWormCounts)
 {
 	double moraleMultiplier = getAlienMoraleMultiplier();
-	double gameTurnCoefficient = getAlienTurnOffenseModifier();
 
 	for (auto const &[baseId, wormCount] : fungalPopWormCounts)
 	{
@@ -3967,7 +3965,7 @@ static void addFungalPopThreats(robin_hood::unordered_flat_map<int, int> const &
 			continue;
 
 		int alienUnitId = is_ocean(baseTile) ? BSC_ISLE_OF_THE_DEEP : BSC_MIND_WORMS;
-		aiData.defendLocations.at(baseTile).addAttackerUnit(0, alienUnitId, static_cast<double>(wormCount) * gameTurnCoefficient, 1.0, moraleMultiplier);
+		aiData.defendLocations.at(baseTile).addAttackerUnit(0, alienUnitId, static_cast<double>(wormCount), 1.0, moraleMultiplier);
 
 	}
 
@@ -4069,6 +4067,10 @@ void evaluateDefendLocations()
 		if (isInfantryDefensiveVehicle(vehicleId) && map_base(vehicleTile))
 			continue;
 
+		// alien artillery acts alone: a bombardment neither destroys the units in a base nor captures it
+		if (vehicle.faction_id == 0 && isLandArtilleryVehicle(vehicleId))
+			continue;
+
 		// threat coefficient
 		double threatCoefficient = aiData.factionInfos[vehicle.faction_id].threatCoefficient;
 
@@ -4083,7 +4085,10 @@ void evaluateDefendLocations()
 
 		for (auto const &[tile, defendData] : aiData.defendLocations)
 		{
-			double approachTime = isUnitThreateningTile(vehicle.unit_id, defendData.tile) ? getVehicleApproachTime(vehicleId, defendData.tile) : INF;
+			// an alien sealurk may attack the units ashore, but it does not capture a land base
+			bool threatening = isUnitThreateningTile(vehicle.unit_id, defendData.tile) && !(vehicle.faction_id == 0 && vehicle.triad() == TRIAD_SEA && !aiData.getTileInfo(defendData.tile).ocean);
+
+			double approachTime = threatening ? getVehicleApproachTime(vehicleId, defendData.tile) : INF;
 			defendLocationApproachTimes[defendData.tile] = approachTime;
 			double approachTimeCoefficient = approachTime == INF ? 0.0 : getBaseThreatApproachCoefficient(approachTime);
 			defendLocationApproachTimeCoefficients[defendData.tile] = approachTimeCoefficient;
