@@ -87,7 +87,10 @@ double getBaseTileScore(ResourceYield const &tileYield, BaseComputeParameterSet 
 int wtp_mod_black_market(int base_id, int energy);
 void wtp_mod_black_market_accumulate(int base_id, int energy);
 int getEnergyLost(int energy, int hqDistance, int efficiencyRating);
-int isBetterBase(BASE const &newBase, BASE const &oldBase, double &maxGainImprovement);
+double getBaseNutrientShortage(bool canGrow, double nutrientSurplus);
+double getBaseMineralShortage(double mineralSurplus);
+double getBaseEnergyShortage(double energySurplus);
+int isBetterBase(BASE const &newBase, BASE const &oldBase, bool canGrow, double &maxGainImprovement);
 double getBaseSurplusGain();
 double getBaseSurplusGain(BASE const &base);
 double getBaseSurplusGain(int popSize, double nutrientSurplus, double mineralSurplus, double energySurplus);

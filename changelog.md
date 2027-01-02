@@ -23,6 +23,8 @@
 * Ships captured by Marine Detachment are moved to the attacker's tile.
 * Probe defense penalty is 50% for all probes regardless of their armor when attacked by any other unit than probe. Previously unarmored probe had practically no defense and armored probe had no penalty.
   * thinker.ini: probe_defense_penalty.
+* [Bug] Worker placement ignored minimal nutrient, mineral, and energy surplus settings, so a base could stop growing. Fixed.
+* [Bug] Attackers won less often than displayed odds, and a defender with strength of 128 or more could not be damaged at all. Fixed.
 * Launcher accepts save file path with spaces.
 * thinker.ini
   * Added settings for AI defense, march, travel risk, expansion, transports, probes, and terraforming. See comments in the file.

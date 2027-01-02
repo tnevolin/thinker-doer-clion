@@ -165,6 +165,8 @@ struct TerraformingOptionScore
 	double incomeGain;
 	// tile yield with the option completed
 	ResourceYield improvedYield;
+	// income gain without the present yield nobody collects, for the site score only
+	double siteGain = 0.0;
 	// orders candidate sites only; never used as a value
 	double siteScore = 0.0;
 	int terraformingTime;

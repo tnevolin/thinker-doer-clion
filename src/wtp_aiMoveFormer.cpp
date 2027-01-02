@@ -1073,6 +1073,8 @@ void generateBaseConventionalTerraformingRequests(int baseId)
 
 		debug("\t%s\n", getLocationString(tile));
 
+		bool worked = std::any_of(baseTerraformingInfo.allocationPool.begin(), baseTerraformingInfo.allocationPool.end(), [tile](WorkerGain const &entry) { return entry.tile == tile && entry.worked; });
+
 		std::vector<TerraformingOptionScore> terraformingOptionScores;
 		for (TERRAFORMING_OPTION *option : BASE_TERRAFORMING_OPTIONS[tileInfo.ocean])
 		{
@@ -1169,6 +1171,11 @@ void generateBaseConventionalTerraformingRequests(int baseId)
 			double presentTileGain = computeWorkerGain(baseId, getTileResourceYield(tile, baseId));
 			improvedTileGain = presentTileGain + getGainDelay(improvedTileGain - presentTileGain, averageTerraformingTime);
 
+			// nobody collects the present yield of a not worked tile while it is being improved
+			// it does not make the tile a better site
+
+			double uncollectedGain = worked ? 0.0 : presentTileGain - getGainDelay(presentTileGain, averageTerraformingTime);
+
 			// adjust score to preserve land rocky tiles
 			if (tileTerraformingInfo.landRocky && !option->rocky && static_cast<double>(tileTerraformingInfo.landRockyTileCount) < conf.ai_terraforming_land_rocky_tile_threshold)
 			{
@@ -1247,6 +1254,7 @@ void generateBaseConventionalTerraformingRequests(int baseId)
 
 			terraformingOptionScores.emplace_back(tile, option, actions, unavailableActions, improvedTileGain);
 			terraformingOptionScores.back().improvedYield = improvedTileYield;
+			terraformingOptionScores.back().siteGain = improvedTileGain - uncollectedGain;
 
 		}
 
@@ -1269,9 +1277,9 @@ void generateBaseConventionalTerraformingRequests(int baseId)
 		double secondBestOptionGain = 0.0;
 		if (!terraformingOptionScores.empty())
 		{
-			secondBestOptionGain = std::max(0.0, std::max_element(terraformingOptionScores.begin(), terraformingOptionScores.end(), [](TerraformingOptionScore const &a, TerraformingOptionScore const &b) { return a.incomeGain < b.incomeGain; })->incomeGain);
+			secondBestOptionGain = std::max(0.0, std::max_element(terraformingOptionScores.begin(), terraformingOptionScores.end(), [](TerraformingOptionScore const &a, TerraformingOptionScore const &b) { return a.siteGain < b.siteGain; })->siteGain);
 		}
-		bestTerraformingOptionScore.siteScore = bestTerraformingOptionScore.incomeGain - conf.ai_terraforming_siteOpportunityCost * secondBestOptionGain;
+		bestTerraformingOptionScore.siteScore = bestTerraformingOptionScore.siteGain - conf.ai_terraforming_siteOpportunityCost * secondBestOptionGain;
 
 		// store baseTerraformingOptionScore
 
@@ -1325,12 +1333,22 @@ void generateBaseConventionalTerraformingRequests(int baseId)
 
 	};
 
-	// worker placement algorithm preference: no starvation first, then no lack of support, then the gain
+	// worker placement algorithm preference: no starvation first, then no lack of support, then the minimal surpluses, then the gain
 
-	using WorkerPreference = std::tuple<double, double, double>;
-	auto getWorkerPreference = [&base](double nutrientSurplus, double mineralSurplus, double energySurplus)
+	bool canGrow = base_unused_space(baseId) > 0;
+
+	using WorkerPreference = std::tuple<double, double, double, double, double, double>;
+	auto getWorkerPreference = [&base, canGrow](double nutrientSurplus, double mineralSurplus, double energySurplus)
 	{
-		return WorkerPreference(std::min(0.0, nutrientSurplus), std::min(0.0, mineralSurplus), getBaseSurplusGain(base.pop_size, nutrientSurplus, mineralSurplus, energySurplus));
+		return WorkerPreference
+		(
+			std::min(0.0, nutrientSurplus),
+			std::min(0.0, mineralSurplus),
+			getBaseNutrientShortage(canGrow, nutrientSurplus),
+			getBaseMineralShortage(mineralSurplus),
+			getBaseEnergyShortage(energySurplus),
+			getBaseSurplusGain(base.pop_size, nutrientSurplus, mineralSurplus, energySurplus)
+		);
 	};
 
 	// drop candidates that do not beat their tile's present value - the base would keep working the tile as is

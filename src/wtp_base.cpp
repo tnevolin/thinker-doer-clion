@@ -340,7 +340,7 @@ void __cdecl wtp_mod_base_yield()
 
 					// update best placement
 
-					if (isBetterBase(*base, bestBase, maxGainImprovement))
+					if (isBetterBase(*base, bestBase, can_grow, maxGainImprovement))
 					{
 						bestBase = *base;
 						goto restart;
@@ -380,7 +380,7 @@ void __cdecl wtp_mod_base_yield()
 
 					// update best placement
 
-					if (isBetterBase(*base, bestBase, maxGainImprovement))
+					if (isBetterBase(*base, bestBase, can_grow, maxGainImprovement))
 					{
 						bestBase = *base;
 						goto restart;
@@ -446,7 +446,7 @@ void __cdecl wtp_mod_base_yield()
 
 						// update best placement
 
-						if (isBetterBase(*base, bestBase, maxGainImprovement))
+						if (isBetterBase(*base, bestBase, can_grow, maxGainImprovement))
 						{
 							bestBase = *base;
 							goto restart;
@@ -484,7 +484,7 @@ void __cdecl wtp_mod_base_yield()
 
 						// update best placement
 
-						if (isBetterBase(*base, bestBase, maxGainImprovement))
+						if (isBetterBase(*base, bestBase, can_grow, maxGainImprovement))
 						{
 							bestBase = *base;
 							goto restart;
@@ -1671,9 +1671,26 @@ int getInefficiencyFormulaEfficiencyRating(int base_id)
 }
 
 /*
+Computes how much the base surplus lacks to the configured minimal one, zero or negative.
+Minimal nutrient surplus is not required when the base cannot grow.
+*/
+double getBaseNutrientShortage(bool canGrow, double nutrientSurplus)
+{
+	return canGrow ? std::min(0.0, nutrientSurplus - conf.worker_algorithm_minimal_nutrient_surplus) : 0.0;
+}
+double getBaseMineralShortage(double mineralSurplus)
+{
+	return std::min(0.0, mineralSurplus - conf.worker_algorithm_minimal_mineral_surplus);
+}
+double getBaseEnergyShortage(double energySurplus)
+{
+	return std::min(0.0, energySurplus - conf.worker_algorithm_minimal_energy_surplus);
+}
+
+/*
  * Checks if given base is better than the current base.
 */
-int isBetterBase(BASE const &newBase, BASE const &oldBase, double &maxGainImprovement)
+int isBetterBase(BASE const &newBase, BASE const &oldBase, bool canGrow, double &maxGainImprovement)
 {
 	// nutrition level
 	// Only fall through to the next condition once both sides are sufficient. Otherwise decide
@@ -1726,6 +1743,30 @@ int isBetterBase(BASE const &newBase, BASE const &oldBase, double &maxGainImprov
 	if (oldBaseRioting && newBaseRioting) // NOLINT
 	{
 		return newBase.psych_total > oldBase.psych_total;
+	}
+
+	// minimal surpluses, in the order of their importance
+	// equal shortages are left to the next condition
+
+	double oldNutrientShortage = getBaseNutrientShortage(canGrow, oldBase.nutrient_surplus);
+	double newNutrientShortage = getBaseNutrientShortage(canGrow, newBase.nutrient_surplus);
+	if (newNutrientShortage != oldNutrientShortage)
+	{
+		return newNutrientShortage > oldNutrientShortage;
+	}
+
+	double oldMineralShortage = getBaseMineralShortage(oldBase.mineral_surplus);
+	double newMineralShortage = getBaseMineralShortage(newBase.mineral_surplus);
+	if (newMineralShortage != oldMineralShortage)
+	{
+		return newMineralShortage > oldMineralShortage;
+	}
+
+	double oldEnergyShortage = getBaseEnergyShortage(oldBase.economy_total + oldBase.labs_total);
+	double newEnergyShortage = getBaseEnergyShortage(newBase.economy_total + newBase.labs_total);
+	if (newEnergyShortage != oldEnergyShortage)
+	{
+		return newEnergyShortage > oldEnergyShortage;
 	}
 
 	// gain

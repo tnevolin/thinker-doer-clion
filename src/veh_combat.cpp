@@ -14,9 +14,17 @@ static int net_pop(const char* label, const char* filename) {
     return NetMsg_pop(NetMsg, label, 5000, 0, filename);
 }
 
+// [WTP]
+// game_rand returns 0-32767: scale it to the range, so all values are equally likely and large ranges are covered
+/*
 static int combat_rand(int value) {
     return (value > 1 ? game_rand() % value : 0);
 }
+*/
+static int combat_rand(int value) {
+    return (value > 1 ? static_cast<int>(game_rand() / 32768.0 * value) : 0);
+}
+//
 
 // [WTP]
 // count only the units the attacker can touch (faction_id_spare as in is_spared)

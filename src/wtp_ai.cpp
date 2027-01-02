@@ -2067,6 +2067,32 @@ void populatePlayerFactionIncome()
 	
 }
 
+/*
+Checks if the list contains not obsolete unit made of the same components.
+*/
+bool isSameUnitListed(int unitId, std::vector<int> const &unitIds)
+{
+	UNIT const &unit = Units[unitId];
+	
+	return std::any_of
+	(
+		unitIds.begin(), unitIds.end(),
+		[&unit](int listedUnitId)
+		{
+			UNIT const &listedUnit = Units[listedUnitId];
+			return
+				!isUnitObsolete(listedUnitId, aiFactionId)
+				&& listedUnit.chassis_id == unit.chassis_id
+				&& listedUnit.weapon_id == unit.weapon_id
+				&& listedUnit.armor_id == unit.armor_id
+				&& listedUnit.reactor_id == unit.reactor_id
+				&& listedUnit.ability_flags == unit.ability_flags
+			;
+		}
+	);
+	
+}
+
 void populateUnits()
 {
 	Profiling::start("populateUnits", "populateAIData");
@@ -2095,7 +2121,9 @@ void populateUnits()
 
 		// add colony units
 		
-		if (isColonyUnit(unitId))
+		// predefined units may repeat the designed ones: one of the same units is enough
+		
+		if (isColonyUnit(unitId) && !isSameUnitListed(unitId, aiData.colonyUnitIds))
 		{
 			debug("\t\tcolony\n");
 			
