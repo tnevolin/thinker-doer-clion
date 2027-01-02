@@ -605,7 +605,6 @@ struct FactionInfo
 	double fanaticBonusMultiplier;
 	int maxConOffenseValue;
 	int maxConDefenseValue;
-	std::array<int, 3> fastestTriadChassisIds;
 	double threatCoefficient;
 	int enemyCount;
 	int bestSeaTransportUnitId;
@@ -847,8 +846,6 @@ struct PodRequest
 {
 	MAP const *tile;
 	double gain;
-	// the time the closest rival needs to get to the pod
-	double rivalTravelTime;
 };
 
 // attack target whose value is not covered by the vehicles assigned to it
@@ -1127,6 +1124,8 @@ struct MutualLoss
 
 bool isVendettaStoppedWith(int enemyFactionId);
 double getVehicleDestructionGain(int vehicleId);
+double getAlienCaptureChance(EnemyStackInfo const &stack, bool fullMove);
+double getAlienCaptureValue(EnemyStackInfo const &stack);
 
 
 
@@ -1140,7 +1139,6 @@ VEH *getVehicleByPad0(int pad0);
 MAP *getClosestPod(int vehicleId);
 int getFactionMaxConOffenseValue(int factionId);
 int getFactionMaxConDefenseValue(int factionId);
-std::array<int, 3> getFactionFastestTriadChassisIds(int factionId);
 bool isWithinAlienArtilleryRange(int vehicleId);
 bool isWtpEnabledFaction(int factionId);
 bool compareIdIntValueAscending( IdIntValue &a,  IdIntValue &b);
@@ -1159,9 +1157,9 @@ double getBaseThreatApproachCoefficient(double approachTime);
 // the discount of a defender value by its travel time to the location it protects, shared by the movement and the production
 double getDefenseTravelTimeCoefficient(double travelTime);
 // the race against the vehicles of other factions for the pods or for the base sites
-std::vector<int> getRivalVehicleIds(bool baseSite);
-double getRivalTravelTime(std::vector<int> const &rivalVehicleIds, MAP const *tile);
-bool isRaceLost(double travelTime, double rivalTravelTime);
+std::vector<int> getRivalColonyVehicleIds();
+double getRivalTravelTime(std::vector<int> const &rivalVehicleIds, MAP const *tile, int range, bool transportAllowed);
+bool isBuildSiteRaceLost(MAP const *origin, MAP const *tile, double travelTime, double rivalClaimTime);
 double getStatisticalBaseSize(double age);
 double getBaseEstimatedSize(double currentSize, double currentAge, double futureAge);
 double getBaseStatisticalWorkerCount(double age);
@@ -1197,7 +1195,7 @@ robin_hood::unordered_flat_map<int, double> getMeleeAttackLocations(int vehicleI
 robin_hood::unordered_flat_set<int> getArtilleryAttackLocations(int vehicleId);
 void disbandOrversupportedVehicles(int factionId);
 void disbandUnneededVehicles();
-void disbandExcessEmptyTransports();
+void disbandExcessSeaTransports();
 bool isUnitCanCaptureBase(int unitId, MAP *baseTile);
 int getCombatUnitTrueCost(int unitId);
 int getCombatVehicleTrueCost(int vehicleId);

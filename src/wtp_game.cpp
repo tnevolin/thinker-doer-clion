@@ -2402,7 +2402,7 @@ double evaluateUnitPsiOffenseEffectiveness(int id)
 
 	if (unit_has_ability(id, ABL_EMPATH))
 	{
-		offenseValue *= 1.0 + static_cast<double>(Rules->combat_bonus_trance_vs_psi) / 100.0;
+		offenseValue *= 1.0 + static_cast<double>(Rules->combat_bonus_empath_song_vs_psi) / 100.0;
 	}
 
 	// cost

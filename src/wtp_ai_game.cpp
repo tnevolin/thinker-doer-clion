@@ -3329,6 +3329,59 @@ double getVehicleDestructionGain(int vehicleId)
 	
 }
 
+/*
+The chance that our surface unit captures the alien stack instead of fighting it, as the engine rolls it before a melee attack.
+A faction with the PLANET bonus of its own surely captures the first unit of a kind, also with less than a full move left.
+Otherwise the chance is PLANET / 4 with a full move left, lower when we already have many units of the kind. A stack is tried once.
+Fungal towers are not captured.
+*/
+double getAlienCaptureChance(EnemyStackInfo const &stack, bool fullMove)
+{
+	if (!stack.alien || stack.alienFungalTower || stack.vehiclePad0s.empty() || aiFaction->SE_planet <= 0)
+		return 0.0;
+
+	int vehicleId = getVehicleIdByPad0(stack.vehiclePad0s.front());
+
+	if (vehicleId == -1 || (Vehs[vehicleId].flags & VFLAG_UNK_2000) != 0)
+		return 0.0;
+
+	int unitCount = aiFaction->units_active[Vehs[vehicleId].unit_id];
+
+	if (aiFaction->SE_planet_base > 0 && unitCount == 0)
+		return 1.0;
+
+	if (!fullMove)
+		return 0.0;
+
+	double planetChance = std::min(1.0, static_cast<double>(aiFaction->SE_planet) / 4.0);
+	double manyUnitsChance = std::min(1.0, 10.0 * static_cast<double>(unitCount) / static_cast<double>(*CurrentTurn / 5 + 100));
+
+	return planetChance * (1.0 - 0.9 * manyUnitsChance);
+
+}
+
+/*
+The value of the alien stack captured: the cost of its units.
+*/
+double getAlienCaptureValue(EnemyStackInfo const &stack)
+{
+	double value = 0.0;
+
+	for (int vehiclePad0 : stack.vehiclePad0s)
+	{
+		int vehicleId = getVehicleIdByPad0(vehiclePad0);
+
+		if (vehicleId != -1)
+		{
+			value += aiData.unitDestructionGains.at(Vehs[vehicleId].unit_id);
+		}
+
+	}
+
+	return value;
+
+}
+
 void clearPlayerFactionReferences()
 {
 	aiFactionId = -1;
@@ -3510,39 +3563,6 @@ int getFactionMaxConDefenseValue(int factionId)
 
 }
 
-std::array<int, 3> getFactionFastestTriadChassisIds(int factionId)
-{
-	std::array<int, 3> fastestTriadChassisIds;
-	std::fill(fastestTriadChassisIds.begin(), fastestTriadChassisIds.end(), -1);
-	
-    for (VehChassis chassisId : {CHS_NEEDLEJET, CHS_COPTER, CHS_GRAVSHIP, })
-	{
-		if (has_tech(Chassis[chassisId].preq_tech, factionId))
-		{
-			fastestTriadChassisIds.at(TRIAD_AIR) = chassisId;
-		}
-	}
-    
-    for (VehChassis chassisId : {CHS_FOIL, CHS_CRUISER, })
-	{
-		if (has_tech(Chassis[chassisId].preq_tech, factionId))
-		{
-			fastestTriadChassisIds.at(TRIAD_SEA) = chassisId;
-		}
-	}
-    
-    for (VehChassis chassisId : {CHS_INFANTRY, CHS_SPEEDER, CHS_HOVERTANK, })
-	{
-		if (has_tech(Chassis[chassisId].preq_tech, factionId))
-		{
-			fastestTriadChassisIds.at(TRIAD_AIR) = chassisId;
-		}
-	}
-	
-	return fastestTriadChassisIds;
-	
-}
-
 bool isWithinAlienArtilleryRange(int vehicleId)
 {
 	VEH *vehicle = getVehicle(vehicleId);
@@ -3667,9 +3687,9 @@ double getDefenseTravelTimeCoefficient(double travelTime)
 }
 
 /*
-Collects the vehicles of other factions that compete with us for the pods (pod popping vehicles) or for the base sites (colonies).
+Collects the colonies of other factions: they compete with us for the base sites.
 */
-std::vector<int> getRivalVehicleIds(bool baseSite)
+std::vector<int> getRivalColonyVehicleIds()
 {
 	std::vector<int> rivalVehicleIds;
 
@@ -3680,7 +3700,7 @@ std::vector<int> getRivalVehicleIds(bool baseSite)
 		if (factionId == 0 || factionId == aiFactionId)
 			continue;
 
-		if (!(baseSite ? isColonyVehicle(vehicleId) : isPodPoppingVehicle(vehicleId)))
+		if (!isColonyVehicle(vehicleId))
 			continue;
 
 		if (getVehicleSpeed(vehicleId) <= 0)
@@ -3695,9 +3715,10 @@ std::vector<int> getRivalVehicleIds(bool baseSite)
 }
 
 /*
-The travel time of the closest rival to the tile.
+The time the closest rival needs to come within the given range of the tile; negative if it is already closer than that.
+Without transports a land vehicle counts on its landmass only.
 */
-double getRivalTravelTime(std::vector<int> const &rivalVehicleIds, MAP const *tile)
+double getRivalTravelTime(std::vector<int> const &rivalVehicleIds, MAP const *tile, int range, bool transportAllowed)
 {
 	bool ocean = aiData.getTileInfo(tile).ocean;
 	double rivalTravelTime = INF;
@@ -3709,7 +3730,15 @@ double getRivalTravelTime(std::vector<int> const &rivalVehicleIds, MAP const *ti
 		if ((Vehs[vehicleId].triad() == TRIAD_SEA) != ocean)
 			continue;
 
-		rivalTravelTime = std::min(rivalTravelTime, getVehicleApproachTime(vehicleId, tile));
+		if (!transportAllowed && !ocean && !isVehicleSameLandCluster(vehicleId, tile))
+			continue;
+
+		double travelTime = getVehicleApproachTime(vehicleId, tile);
+
+		if (travelTime == INF)
+			continue;
+
+		rivalTravelTime = std::min(rivalTravelTime, travelTime - static_cast<double>(range) / static_cast<double>(std::max(1, getVehicleSpeed(vehicleId))));
 
 	}
 
@@ -3718,12 +3747,18 @@ double getRivalTravelTime(std::vector<int> const &rivalVehicleIds, MAP const *ti
 }
 
 /*
-We are not sure to get to the pod or to the base site before the closest rival.
-What we reach this turn cannot be taken before us.
+A rival colony may claim the base site before we get there: it settles anywhere within the territory range of the site.
+The rival claim time is when the closest rival colony comes that close.
+A site in our territory is ours, and a site we reach this turn cannot be claimed before us.
+A site a land colony needs a sea transport for is never given up: nobody knows who else heads for those shores,
+and the transport takes the colony to another site quickly.
 */
-bool isRaceLost(double travelTime, double rivalTravelTime)
+bool isBuildSiteRaceLost(MAP const *origin, MAP const *tile, double travelTime, double rivalClaimTime)
 {
-	return travelTime > 1.0 && rivalTravelTime != INF && travelTime > conf.ai_race_travel_time_ratio * rivalTravelTime;
+	if (!aiData.getTileInfo(tile).ocean && !isSameLandCluster(origin, tile))
+		return false;
+
+	return tile->owner != aiFactionId && travelTime > 1.0 && travelTime > rivalClaimTime;
 }
 
 double getStatisticalBaseSize(double age)
@@ -4633,70 +4668,72 @@ void disbandUnneededVehicles()
 }
 
 /*
-Disbands surplus empty transports beyond the preserved empty ratio, one per sea cluster per
-turn rather than the whole surplus at once, to avoid reacting to a single turn's fluctuation.
-
-"Empty" here means physically carrying nothing right now - not lacking a WTP task. A transport
-without a WTP task may still be actively used by Thinker for naval invasion troop pickup, and
-whether WTP happens to have a task queued for it fluctuates with WTP's own scheduling as well
-as game state, not with whether the hull is actually doing something useful.
+Disbands sea transports when our land vehicles cannot need that many any more.
+The needed fleet does not come from the requests of this turn but from the number of land vehicles away from our main land, which changes slowly:
+the traffic follows them and hardly depends on the number of vehicles at the main land.
+One transport is always kept, the others are to carry each of these vehicles once in ai_transport_crossing_interval turns.
+The traffic generally grows, so this is cautious: one transport per sea at most, and only every ai_transport_disband_interval turns.
+A transport with passengers, or sent to load or unload them, stays.
+Runs after the movement: the tasks are known and the next turn sees the smaller fleet.
 */
-void disbandExcessEmptyTransports()
+void disbandExcessSeaTransports()
 {
-	debug("disbandExcessEmptyTransports - %s\n", MFactions[aiFactionId].noun_faction);
+	debug("disbandExcessSeaTransports - %s\n", MFactions[aiFactionId].noun_faction);
 
-	// portion of a sea cluster's transport fleet expected to be empty at any time. A transport
-	// spends roughly as long travelling to its pickup point as it does delivering cargo, so
-	// having half the fleet empty is normal, healthy cycling, not waste. A little more is kept
-	// on top of that as a buffer against sudden demand fluctuations.
+	if ((*CurrentTurn + aiFactionId) % std::max(1, conf.ai_transport_disband_interval) != 0)
+		return;
 
-	static constexpr double PRESERVED_EMPTY_TRANSPORT_RATIO = 0.6;
+	if (aiFactionInfo->bestSeaTransportUnitId == -1)
+		return;
 
-	robin_hood::unordered_flat_map<int, std::vector<int>> regionTransportVehicleIds;
-	robin_hood::unordered_flat_map<int, std::vector<int>> regionEmptyTransportVehicleIds;
+	double speed = static_cast<double>(std::max(1, aiFactionInfo->bestSeaTransportUnitSpeed));
+	double capacity = static_cast<double>(std::max(1, aiFactionInfo->bestSeaTransportUnitCapacity));
+
+	std::map<int, int> transportCounts;
+	std::map<int, int> idleTransportPad0s;
 
 	for (int vehicleId = 0; vehicleId < *VehCount; vehicleId++)
 	{
-		VEH *vehicle = getVehicle(vehicleId);
-		MAP *vehicleTile = getVehicleMapTile(vehicleId);
-
-		if (vehicleTile == nullptr)
+		if (Vehs[vehicleId].faction_id != aiFactionId || !isSeaTransportVehicle(vehicleId))
 			continue;
 
-		// ours
+		int seaCluster = getSeaCluster(getVehicleMapTile(vehicleId));
+		transportCounts[seaCluster]++;
 
-		if (vehicle->faction_id != aiFactionId)
+		if (getTransportUsedCapacity(vehicleId) > 0)
 			continue;
 
-		// transport
+		Task *task = getTask(vehicleId);
 
-		if (!isTransportVehicle(vehicleId))
+		if (task != nullptr && (task->type == TT_LOAD || task->type == TT_UNLOAD))
 			continue;
 
-		int region = vehicleTile->region;
-
-		regionTransportVehicleIds[region].push_back(vehicleId);
-
-		// physically empty
-
-		if (getTransportUsedCapacity(vehicleId) == 0)
-		{
-			regionEmptyTransportVehicleIds[region].push_back(vehicleId);
-		}
+		idleTransportPad0s.emplace(seaCluster, Vehs[vehicleId].pad_0);
 
 	}
 
-	for (robin_hood::pair<int, std::vector<int>> const &regionTransportVehicleIdEntry : regionTransportVehicleIds)
+	for (auto const &[seaCluster, idleTransportPad0] : idleTransportPad0s)
 	{
-		int region = regionTransportVehicleIdEntry.first;
-		std::vector<int> const &transportVehicleIds = regionTransportVehicleIdEntry.second;
-		std::vector<int> const &emptyTransportVehicleIds = regionEmptyTransportVehicleIds[region];
+		SeaTransportInfo sea = getSeaTransportInfo(seaCluster);
 
-		int preservedEmptyCount = static_cast<int>(ceil(PRESERVED_EMPTY_TRANSPORT_RATIO * static_cast<double>(transportVehicleIds.size())));
+		double roundTripTime = sqrt(static_cast<double>(sea.size)) / speed;
+		double crossingCount = static_cast<double>(sea.awayVehicleCount) / std::max(1.0, conf.ai_transport_crossing_interval);
+		int neededTransportCount = 1 + static_cast<int>(ceil(crossingCount * roundTripTime / capacity));
 
-		if (static_cast<int>(emptyTransportVehicleIds.size()) > preservedEmptyCount)
+		debug("\tsea %d: transports=%2d needed=%2d awayVehicles=%3d roundTripTime=%5.1f\n", seaCluster, transportCounts[seaCluster], neededTransportCount, sea.awayVehicleCount, roundTripTime);
+
+		if (transportCounts[seaCluster] <= neededTransportCount)
+			continue;
+
+		for (int vehicleId = 0; vehicleId < *VehCount; vehicleId++)
 		{
-			mod_veh_kill(emptyTransportVehicleIds.front());
+			if (Vehs[vehicleId].faction_id == aiFactionId && Vehs[vehicleId].pad_0 == idleTransportPad0)
+			{
+				debug("\t\tdisband [%4d] %s\n", vehicleId, getLocationString(getVehicleMapTile(vehicleId)));
+				mod_veh_kill(vehicleId);
+				break;
+			}
+
 		}
 
 	}

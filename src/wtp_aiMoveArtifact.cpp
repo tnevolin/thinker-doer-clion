@@ -100,6 +100,9 @@ void moveArtifactStrategy()
 			if (travelTime == INF)
 				continue;
 			
+			if (getVehicleSeaCrossingCoefficient(vehicleId, baseTile) <= 0.0)
+				continue;
+			
 			if (travelTime < closestProjectBaseTravelTime)
 			{
 				closestProjectBaseLocation = getBaseMapTile(baseId);
@@ -163,6 +166,9 @@ void moveArtifactStrategy()
 			
 			double travelTime = getVehicleTravelTime(vehicleId, baseTile);
 			if (travelTime == INF)
+				continue;
+			
+			if (getVehicleSeaCrossingCoefficient(vehicleId, baseTile) <= 0.0)
 				continue;
 			
 			if (travelTime < closestBaseTravelTime)

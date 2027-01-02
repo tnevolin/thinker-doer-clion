@@ -1,7 +1,11 @@
 #pragma GCC diagnostic ignored "-Wshadow"
 
+#include <algorithm>
+#include <array>
 #include <cfloat>
 #include <cmath>
+#include <functional>
+#include <tuple>
 #include <vector>
 
 #include "main.h"
@@ -427,8 +431,9 @@ void populateTerraformingData()
 	}
 
 	// remove unavailable terraforming clusters
+	// an air former (captured or found) gets everywhere
 
-	if (!has_tech(Chassis[CHS_GRAVSHIP].preq_tech, aiFactionId))
+	if (aiFactionInfo->airFormerCount == 0)
 	{
 		// collect available terraforming clusters
 
@@ -758,12 +763,10 @@ void populateTerraformingData()
 	}
 
 	// citizen allocation pool
-	// models what this base's available citizens (current non-doctor population plus a configured number
-	// of anticipated future ones) could produce: either work a tile at its current, unimproved yield, or
-	// become an advanced specialist. generateBaseConventionalTerraformingRequests values a terraforming
-	// option by the change it makes to this pool's top-N sum, so a brand new tile and an upgrade to an
-	// already-worked tile are judged the same way - both are only worth what they add over the next best
-	// alternative, not their raw absolute yield.
+	// models what this base's citizens could do: either work a tile at its current, unimproved yield, or
+	// become an advanced specialist. entries taken by the present non-doctor citizens are marked as worked.
+	// generateBaseConventionalTerraformingRequests values a terraforming option by the change it makes to what
+	// the present citizens and a configured number of future ones produce.
 
 	debug("\tallocation pool\n");
 	for (int baseId : aiData.baseIds)
@@ -780,18 +783,24 @@ void populateTerraformingData()
 		baseTerraformingInfo.economyValue = getBaseEconomyMultiplier(baseId);
 		baseTerraformingInfo.labsValue = getBaseLabsMultiplier(baseId);
 
-		// N: current non-doctor population + configured future citizen slots
+		// current specialists
 
-		int doctorCount = 0;
+		std::array<int, MaxSpecialistNum> specialistCounts{};
 		for (int specialistIndex = 0; specialistIndex < std::min(MaxBaseSpecNum, base.specialist_total); ++specialistIndex)
 		{
-			if (Citizen[base.specialist_type(specialistIndex)].psych_bonus > 0)
-			{
-				doctorCount++;
-			}
+			specialistCounts.at(base.specialist_type(specialistIndex))++;
 		}
-		baseTerraformingInfo.availableCitizenCount = std::max(0, static_cast<int>(base.pop_size) - doctorCount) + conf.ai_terraforming_futureCitizenSlotCount;
-		debug("\t\t\tavailableCitizenCount=%d (pop=%d doctors=%d future=%d)\n", baseTerraformingInfo.availableCitizenCount, base.pop_size, doctorCount, conf.ai_terraforming_futureCitizenSlotCount);
+
+		// future citizens come as the base grows, never if it does not
+
+		double nutrientBoxSize = static_cast<double>(baseTerraformingInfo.nutrientCost * (base.pop_size + 1));
+		double nextCitizenNutrients = std::max(0.0, nutrientBoxSize - static_cast<double>(base.nutrients_accumulated));
+		for (int futureCitizenIndex = 0; futureCitizenIndex < conf.ai_terraforming_futureCitizenSlotCount; futureCitizenIndex++)
+		{
+			double growthTime = base.nutrient_surplus <= 0 ? INF : (nextCitizenNutrients + futureCitizenIndex * nutrientBoxSize) / static_cast<double>(base.nutrient_surplus);
+			baseTerraformingInfo.futureCitizenCoefficients.push_back(base.nutrient_surplus <= 0 ? 0.0 : getGainDelay(1.0, growthTime));
+			debug("\t\t\tpop=%d future citizen growthTime=%5.1f coefficient=%4.2f\n", base.pop_size, growthTime, baseTerraformingInfo.futureCitizenCoefficients.back());
+		}
 
 		// tile options: current, unimproved yield of every workable tile around the base
 
@@ -801,11 +810,20 @@ void populateTerraformingData()
 		{
 			ResourceYield tileResourceYield = getTileResourceYield(tile, baseId);
 			double tileGain = baseTerraformingInfo.getIntakeGain(tileResourceYield, 0, 0);
-			baseTerraformingInfo.allocationPool.push_back({tileGain, tile});
-			debug("\t\t\t\t%s %5.2f {%d-%d-%d}\n", getLocationString(tile), tileGain, tileResourceYield.nutrient, tileResourceYield.mineral, tileResourceYield.energy);
+			bool worked = isBaseWorkedTile(baseId, tile);
+			baseTerraformingInfo.allocationPool.push_back
+			({
+				tileGain,
+				tile,
+				static_cast<double>(tileResourceYield.nutrient),
+				baseTerraformingInfo.mineralValue * tileResourceYield.mineral,
+				baseTerraformingInfo.energyValue * tileResourceYield.energy,
+				worked,
+			});
+			debug("\t\t\t\t%s %5.2f {%d-%d-%d}%s\n", getLocationString(tile), tileGain, tileResourceYield.nutrient, tileResourceYield.mineral, tileResourceYield.energy, worked ? " worked" : "");
 		}
 
-		// specialist options: each available advanced (non-doctor) specialist type, once per available citizen
+		// specialist options: each available advanced (non-doctor) specialist type, once per citizen
 
 		debug("\t\t\tspecialist options\n");
 		for (int specialistType : getAvailableSpecialistTypes(base.faction_id, base.pop_size))
@@ -818,11 +836,12 @@ void populateTerraformingData()
 				continue;
 
 			double specialistGain = baseTerraformingInfo.getIntakeGain({0, 0, 0}, citizen.econ_bonus, citizen.labs_bonus);
-			for (int i = 0; i < baseTerraformingInfo.availableCitizenCount; i++)
+			double specialistEnergy = baseTerraformingInfo.economyValue * citizen.econ_bonus + baseTerraformingInfo.labsValue * citizen.labs_bonus;
+			for (int i = 0; i < base.pop_size + conf.ai_terraforming_futureCitizenSlotCount; i++)
 			{
-				baseTerraformingInfo.allocationPool.push_back({specialistGain, nullptr});
+				baseTerraformingInfo.allocationPool.push_back({specialistGain, nullptr, 0.0, 0.0, specialistEnergy, i < specialistCounts.at(specialistType)});
 			}
-			debug("\t\t\t\t%s %5.2f x%d\n", citizen.singular_name, specialistGain, baseTerraformingInfo.availableCitizenCount);
+			debug("\t\t\t\t%s %5.2f worked=%d\n", citizen.singular_name, specialistGain, specialistCounts.at(specialistType));
 
 		}
 
@@ -1134,12 +1153,19 @@ void generateBaseConventionalTerraformingRequests(int baseId)
 
 			// the tile keeps its present yield while it is being improved: only the added part is delayed
 
-			int terraformingTime = 0;
+			// the added part comes with the actions in proportion to their construction time, as the gain is split over them:
+			// the delay is the average completion time weighted by the construction time, the same in any order of the actions
+			// it only gets shorter as the actions are done
+
+			double terraformingTime = 0.0;
+			double terraformingTimeSquareSum = 0.0;
 			for (FormerItem action : actions)
 			{
-				terraformingTime += Terraform[action].rate;
+				double actionTime = static_cast<double>(Terraform[action].rate);
+				terraformingTime += actionTime;
+				terraformingTimeSquareSum += actionTime * actionTime;
 			}
-			double averageTerraformingTime = static_cast<double>(terraformingTime) / static_cast<double>(actions.size());
+			double averageTerraformingTime = terraformingTime <= 0.0 ? 0.0 : 0.5 * (terraformingTime + terraformingTimeSquareSum / terraformingTime);
 			double presentTileGain = computeWorkerGain(baseId, getTileResourceYield(tile, baseId));
 			improvedTileGain = presentTileGain + getGainDelay(improvedTileGain - presentTileGain, averageTerraformingTime);
 
@@ -1220,6 +1246,7 @@ void generateBaseConventionalTerraformingRequests(int baseId)
 			// 6. record all the actions left and their gain, with those still blocked on a prerequisite
 
 			terraformingOptionScores.emplace_back(tile, option, actions, unavailableActions, improvedTileGain);
+			terraformingOptionScores.back().improvedYield = improvedTileYield;
 
 		}
 
@@ -1253,40 +1280,58 @@ void generateBaseConventionalTerraformingRequests(int baseId)
 
 	}
 
-	// value each candidate by its marginal effect on the citizen allocation pool: swap the tile's current
-	// pool entry (its present yield, whether or not it is worked now) for its improved value, then compare
-	// the pool's new top-N sum against its previous top-N sum. this treats a brand new tile and an upgrade
-	// to an already-worked tile the same way - both are only worth what they add over the next best
-	// alternative (another tile or an advanced specialist slot), not their raw absolute yield.
-	// candidates are processed in site score order and the loop stops at the first one that does not crack
-	// the top N: the easiest, best sited improvements get built first and the base demand adapts before the
-	// rest are decided.
+	// value each candidate by what it adds to the output of the citizens.
+	// present citizens work the tiles they work now. they move to an improved tile, or leave it, only if the
+	// worker placement algorithm prefers that, so an improvement they would not use does not count for them.
+	// future citizens take the best of the remaining tiles, their output is reduced by the time until they come.
+	// so a worked tile is improved for its full value and is never shadowed by an unused one.
+	// candidates are processed in site score order: the easiest, best sited improvements get built first and the
+	// base demand adapts before the rest are decided.
+	// land and sea candidates are valued separately, each against the present yields of the other surface:
+	// they are built by different formers, so an improvement nobody is there to build must not take the citizens
+	// from the other surface.
 
 	debug("\tmarginal gain\n");
 
-	std::vector<WorkerGain> pool = baseTerraformingInfo.allocationPool;
-	int n = std::min(baseTerraformingInfo.availableCitizenCount, static_cast<int>(pool.size()));
+	BASE &base = Bases[baseId];
+	std::vector<WorkerGain> const &presentPool = baseTerraformingInfo.allocationPool;
+	std::vector<double> const &futureCitizenCoefficients = baseTerraformingInfo.futureCitizenCoefficients;
 
-	// stable: ties keep their relative order from whatever they had going into this sort. since each
-	// iteration below only mutates one entry before re-sorting, that composes back to allocationPool's
-	// original construction order (tiles nearest the base first, then specialists) - a principled,
-	// reproducible tie-break instead of introsort's implementation-defined tie placement
-	auto sortPoolDescending = [](std::vector<WorkerGain> &p)
+	// output of the present citizens and the reduced output of the future ones
+
+	auto getCitizenGain = [&futureCitizenCoefficients](std::vector<WorkerGain> const &pool)
 	{
-		std::stable_sort(p.begin(), p.end(), [](WorkerGain const &o1, WorkerGain const &o2) { return o1.gain > o2.gain; });
-	};
-	auto poolTopNSum = [n](std::vector<WorkerGain> const &p)
-	{
-		double sum = 0.0;
-		for (int i = 0; i < n && i < static_cast<int>(p.size()); i++)
+		double citizenGain = 0.0;
+		std::vector<double> freeGains;
+		for (WorkerGain const &entry : pool)
 		{
-			sum += p[i].gain;
+			if (entry.worked)
+			{
+				citizenGain += entry.gain;
+			}
+			else
+			{
+				freeGains.push_back(entry.gain);
+			}
 		}
-		return sum;
+
+		std::sort(freeGains.begin(), freeGains.end(), std::greater<double>());
+		for (size_t i = 0; i < std::min(futureCitizenCoefficients.size(), freeGains.size()); i++)
+		{
+			citizenGain += futureCitizenCoefficients.at(i) * freeGains.at(i);
+		}
+
+		return citizenGain;
+
 	};
 
-	sortPoolDescending(pool);
-	double baselineSum = poolTopNSum(pool);
+	// worker placement algorithm preference: no starvation first, then no lack of support, then the gain
+
+	using WorkerPreference = std::tuple<double, double, double>;
+	auto getWorkerPreference = [&base](double nutrientSurplus, double mineralSurplus, double energySurplus)
+	{
+		return WorkerPreference(std::min(0.0, nutrientSurplus), std::min(0.0, mineralSurplus), getBaseSurplusGain(base.pop_size, nutrientSurplus, mineralSurplus, energySurplus));
+	};
 
 	// drop candidates that do not beat their tile's present value - the base would keep working the tile as is
 
@@ -1295,10 +1340,10 @@ void generateBaseConventionalTerraformingRequests(int baseId)
 		std::remove_if
 		(
 			baseTerraformingOptionScores.begin(), baseTerraformingOptionScores.end(),
-			[&pool](TerraformingOptionScore const &candidate)
+			[&presentPool](TerraformingOptionScore const &candidate)
 			{
-				auto it = std::find_if(pool.begin(), pool.end(), [&](WorkerGain const &entry) { return entry.tile == candidate.tile; });
-				assert(it != pool.end());
+				auto it = std::find_if(presentPool.begin(), presentPool.end(), [&](WorkerGain const &entry) { return entry.tile == candidate.tile; });
+				assert(it != presentPool.end());
 				return candidate.incomeGain <= it->gain;
 			}
 		),
@@ -1325,35 +1370,118 @@ void generateBaseConventionalTerraformingRequests(int baseId)
 		}
 	);
 
-	for (TerraformingOptionScore &baseTerraformingOptionScore : baseTerraformingOptionScores)
+	for (bool sea : {false, true})
 	{
-		auto it = std::find_if(pool.begin(), pool.end(), [&](WorkerGain const &entry) { return entry.tile == baseTerraformingOptionScore.tile; });
+		debug("\t%s\n", sea ? "sea" : "land");
 
-		it->gain = baseTerraformingOptionScore.incomeGain;
-		sortPoolDescending(pool);
+		std::vector<WorkerGain> pool = presentPool;
+		double citizenGain = getCitizenGain(pool);
 
-		// locate the tile's new sorted position directly, rather than inferring top-N membership from
-		// a summed-float sign check, which summation-order rounding alone can flip near the boundary
+		// base surpluses with the accepted improvements
 
-		auto sortedIt = std::find_if(pool.begin(), pool.end(), [&](WorkerGain const &entry) { return entry.tile == baseTerraformingOptionScore.tile; });
-		int position = sortedIt - pool.begin();
+		double nutrientSurplus = base.nutrient_surplus;
+		double mineralSurplus = base.mineral_surplus;
+		double energySurplus = base.economy_total + base.labs_total;
 
-		double newSum = poolTopNSum(pool);
-		double marginalGain = newSum - baselineSum;
+		int futureTileCount = 0;
 
-		debug("\t\t%s %-16s absoluteGain=%5.2f position=%2d marginalGain=%5.2f\n", getLocationString(baseTerraformingOptionScore.tile), baseTerraformingOptionScore.option->name, baseTerraformingOptionScore.incomeGain, position, marginalGain);
+		for (TerraformingOptionScore &baseTerraformingOptionScore : baseTerraformingOptionScores)
+		{
+			if (is_ocean(baseTerraformingOptionScore.tile) != sea)
+				continue;
 
-		// improved tile does not make the top N - exit
+			// improve the tile
 
-		if (position >= n)
-			break;
+			std::vector<WorkerGain> newPool = pool;
+			auto tileIterator = std::find_if(newPool.begin(), newPool.end(), [&](WorkerGain const &entry) { return entry.tile == baseTerraformingOptionScore.tile; });
+			WorkerGain oldEntry = *tileIterator;
+			ResourceYield const &improvedYield = baseTerraformingOptionScore.improvedYield;
+			tileIterator->gain = baseTerraformingOptionScore.incomeGain;
+			tileIterator->nutrient = improvedYield.nutrient;
+			tileIterator->mineral = baseTerraformingInfo.mineralValue * improvedYield.mineral;
+			tileIterator->energy = baseTerraformingInfo.energyValue * improvedYield.energy;
 
-		insertActionTerraformingRequests(baseTerraformingOptionScore.tile, baseTerraformingOptionScore.option, baseTerraformingOptionScore.actions, baseTerraformingOptionScore.unavailableActions, marginalGain);
+			double newNutrientSurplus = nutrientSurplus;
+			double newMineralSurplus = mineralSurplus;
+			double newEnergySurplus = energySurplus;
+			if (oldEntry.worked)
+			{
+				newNutrientSurplus += tileIterator->nutrient - oldEntry.nutrient;
+				newMineralSurplus += tileIterator->mineral - oldEntry.mineral;
+				newEnergySurplus += tileIterator->energy - oldEntry.energy;
+			}
 
-		// lock in the improvement and the new baseline for the next candidate
+			// a citizen moves to the improved tile or leaves it if the worker placement algorithm prefers that
+			// a worked tile that got better for it is not left
 
-		baselineSum = newSum;
+			WorkerPreference oldPreference = getWorkerPreference(nutrientSurplus, mineralSurplus, energySurplus);
+			WorkerPreference bestPreference = getWorkerPreference(newNutrientSurplus, newMineralSurplus, newEnergySurplus);
 
+			if (!oldEntry.worked || bestPreference < oldPreference)
+			{
+				WorkerGain *bestEntry = nullptr;
+				double direction = oldEntry.worked ? -1.0 : +1.0;
+
+				for (WorkerGain &entry : newPool)
+				{
+					if (entry.worked == oldEntry.worked)
+						continue;
+
+					WorkerPreference preference = getWorkerPreference
+					(
+						newNutrientSurplus + direction * (tileIterator->nutrient - entry.nutrient),
+						newMineralSurplus + direction * (tileIterator->mineral - entry.mineral),
+						newEnergySurplus + direction * (tileIterator->energy - entry.energy)
+					);
+
+					if (preference > bestPreference)
+					{
+						bestPreference = preference;
+						bestEntry = &entry;
+					}
+
+				}
+
+				if (bestEntry != nullptr)
+				{
+					newNutrientSurplus += direction * (tileIterator->nutrient - bestEntry->nutrient);
+					newMineralSurplus += direction * (tileIterator->mineral - bestEntry->mineral);
+					newEnergySurplus += direction * (tileIterator->energy - bestEntry->energy);
+					std::swap(tileIterator->worked, bestEntry->worked);
+				}
+
+			}
+
+			double newCitizenGain = getCitizenGain(newPool);
+			double marginalGain = newCitizenGain - citizenGain;
+
+			debug("\t\t%s %-16s absoluteGain=%5.2f worked=%d->%d marginalGain=%5.2f\n", getLocationString(baseTerraformingOptionScore.tile), baseTerraformingOptionScore.option->name, baseTerraformingOptionScore.incomeGain, oldEntry.worked, tileIterator->worked, marginalGain);
+
+			if (marginalGain <= 0.0)
+				continue;
+
+			// one tile for each future citizen
+
+			if (!tileIterator->worked)
+			{
+				if (futureTileCount >= conf.ai_terraforming_futureCitizenSlotCount)
+					continue;
+
+				futureTileCount++;
+
+			}
+
+			insertActionTerraformingRequests(baseTerraformingOptionScore.tile, baseTerraformingOptionScore.option, baseTerraformingOptionScore.actions, baseTerraformingOptionScore.unavailableActions, marginalGain);
+
+			// lock in the improvement for the next candidate
+
+			pool = std::move(newPool);
+			citizenGain = newCitizenGain;
+			nutrientSurplus = newNutrientSurplus;
+			mineralSurplus = newMineralSurplus;
+			energySurplus = newEnergySurplus;
+
+		}
 	}
 
 }
@@ -1800,6 +1928,10 @@ void assignFormerOrders()
 				if (travelTime == INF)
 					continue;
 
+				double seaCrossingCoefficient = getVehicleSeaCrossingCoefficient(vehicleId, tile);
+				if (seaCrossingCoefficient <= 0.0)
+					continue;
+
 				int terraformingTime = getTerraformingTime(vehicleId, tile, action);
 				
 				bool eligible = false;
@@ -1844,7 +1976,7 @@ void assignFormerOrders()
 				// former gain
 
 				double totalTime = conf.ai_terraforming_travel_time_multiplier * travelTime + static_cast<double>(terraformingTime);
-				double gain = getGainIncomeGrowth(terraformingRequest.incomeGain / totalTime);
+				double gain = getGainIncomeGrowth(terraformingRequest.incomeGain / totalTime) * seaCrossingCoefficient;
 
 				// stickiness: a former already traveling toward this exact tile gets a bonus so a
 				// competing tile has to be meaningfully better to redirect it, instead of winning on

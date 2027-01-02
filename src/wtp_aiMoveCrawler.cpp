@@ -371,7 +371,7 @@ void assignCrawlerOrders()
 			
 			// gain
 			
-			double gain = getGainDelay(tileConvoyInfo.gain, travelTime);
+			double gain = getGainDelay(tileConvoyInfo.gain, travelTime) * getVehicleSeaCrossingCoefficient(vehicleId, tile);
 			
 			// stickiness: the tile the crawler is already going to is kept unless another one is meaningfully better
 			

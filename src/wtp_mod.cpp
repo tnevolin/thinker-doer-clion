@@ -71,6 +71,15 @@ __cdecl void wtp_mod_battle_compute(int attackerVehicleId, int defenderVehicleId
 	
 	mod_battle_compute(attackerVehicleId, defenderVehicleId, attackerStrengthPointer, defenderStrengthPointer, combat_type);
 	
+    // ----------------------------------------------------------------------------------------------------
+    // probe defends worse against any other unit than probe
+    // ----------------------------------------------------------------------------------------------------
+
+	if (conf.probe_defense_penalty > 0 && defenderUnit.is_probe() && !attackerUnit.is_probe())
+	{
+		addDefenderBonus(defenderStrengthPointer, -conf.probe_defense_penalty, "Probe");
+	}
+	
 	// ----------------------------------------------------------------------------------------------------
 	// weapon/armor based bonuses
 	// ----------------------------------------------------------------------------------------------------
@@ -160,7 +169,7 @@ __cdecl void wtp_mod_battle_compute(int attackerVehicleId, int defenderVehicleId
 		}
 		if (has_abil(defenderVehicle.unit_id, ABL_TRANCE))
 		{
-			addDefenderBonus(defenderStrengthPointer, Rules->combat_bonus_empath_song_vs_psi, Ability[ABL_ID_TRANCE].name);
+			addDefenderBonus(defenderStrengthPointer, Rules->combat_bonus_trance_vs_psi, Ability[ABL_ID_TRANCE].name);
 		}
 	}
 
@@ -518,6 +527,10 @@ __cdecl void wtp_mod_battle_compute(int attackerVehicleId, int defenderVehicleId
 		}
 		
 	}
+	
+	// weak defender strength should not be rounded down to zero
+	
+	*defenderStrengthPointer = std::max(1, *defenderStrengthPointer);
 	
     // TODO - remove. This code doesn't work well with Hasty and Gas modifiers.
 //    // adjust summary lines to the bottom

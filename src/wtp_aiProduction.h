@@ -97,6 +97,7 @@ void evaluatePodPoppingUnits();
 void evaluateBaseDefenseUnits();
 void evaluateBunkerDefenseUnits();
 void evaluateAttackUnits();
+void orderSeaTransports();
 void evaluateSeaTransport();
 int findScoutUnit(int triad);
 bool canBaseProduceColony(int baseId);

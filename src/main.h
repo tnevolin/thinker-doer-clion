@@ -342,6 +342,7 @@ struct Config {
 	bool sensor_indestructible;
 	bool artillery_duel_uses_bonuses;
 	bool probe_combat_uses_bonuses;
+	int probe_defense_penalty = 50;
 	bool disable_vanilla_base_hurry;
 	bool science_projects_alternative_labs_bonus;
 	int science_projects_supercollider_labs_bonus;
@@ -488,6 +489,7 @@ struct Config {
     double ai_production_threat_coefficient_treaty;
     double ai_production_threat_coefficient_other;
     double ai_production_pod_bonus;
+    double ai_production_pod_bonus_sea = 10.0;
     double ai_production_pod_popping_priority;
     double ai_production_expansion_priority;
     int ai_production_combat_unit_turns_limit;
@@ -498,8 +500,17 @@ struct Config {
     double ai_production_aerospace_complex_defense_priority;
     double ai_production_inflation;
     double ai_production_income_interest_rate;
-    double ai_production_transport_clear_turns;
-    double ai_production_transport_priority;
+    double ai_production_transport_priority = 1.5;
+    double ai_transport_class_weight_colony = 1.0;
+    double ai_transport_class_weight_former = 0.4;
+    double ai_transport_class_weight_other = 0.05;
+    double ai_transport_closing_turns = 40.0;
+    double ai_transport_colony_min_coefficient = 0.25;
+    double ai_transport_allowed_wait = 5.0;
+    int ai_transport_sea_area = 100;
+    double ai_transport_crossing_interval = 3.0;
+    int ai_transport_disband_interval = 30;
+    double ai_transport_combat_goal_time = 6.0;
     double ai_production_expansion_coverage_full;
     double ai_production_expansion_coverage_stop;
     double ai_production_transport_seats_per_sea_base;
@@ -517,7 +528,8 @@ struct Config {
     double ai_production_survival_effect_d;
     double ai_expansion_weight_deep;
     double ai_expansion_travel_time_scale;
-    double ai_expansion_required_growth_ratio;
+    double ai_expansion_tile_decay;
+    double ai_expansion_site_value_scale;
     double ai_expansion_coastal_base_large;
     double ai_expansion_coastal_base_small;
     double ai_expansion_ocean_connection_base;
@@ -565,7 +577,7 @@ struct Config {
     double ai_base_threat_bombardment_rounds;
     double ai_combat_travel_time_scale;
     double ai_defense_travel_time_scale;
-    double ai_race_travel_time_ratio;
+    int ai_race_colony_range = 8;
     double ai_combat_priority_repair;
     double ai_combat_priority_repair_partial;
     double ai_combat_priority_monolith_upgrade;
@@ -573,7 +585,7 @@ struct Config {
     int ai_combat_target_budget = 60;
     double ai_march_radius = 9.0;
     double ai_march_commitment = 0.7;
-    int ai_hunt_radius = 4;
+    int ai_hunt_radius = 6;
     double ai_combat_alien_artillery_value = 0.5;
     double ai_combat_fungal_tower_value = 0.2;
     double ai_combat_advantage;

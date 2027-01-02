@@ -370,6 +370,9 @@ The travel time is that of the best way, by land or by sea.
 */
 static bool isFerryFaster(int vehicleId, MAP const *destination)
 {
+	if (!isSeaOpenForVehicle(vehicleId, destination))
+		return false;
+	
 	double travelTime = getVehicleTravelTime(vehicleId, destination);
 	
 	if (travelTime == INF)

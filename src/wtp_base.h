@@ -90,6 +90,7 @@ int getEnergyLost(int energy, int hqDistance, int efficiencyRating);
 int isBetterBase(BASE const &newBase, BASE const &oldBase, double &maxGainImprovement);
 double getBaseSurplusGain();
 double getBaseSurplusGain(BASE const &base);
+double getBaseSurplusGain(int popSize, double nutrientSurplus, double mineralSurplus, double energySurplus);
 std::array<int, MaxSpecialistNum> getSpecialistTypeCounts(int bestSpecialistType);
 void updateBaseNutrient();
 void updateBaseMineral(BaseComputeParameterSet const &parameterSet);

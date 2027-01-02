@@ -1080,6 +1080,7 @@ Various combat changes.
 ^- Promotion probability is equalized across the whole spectrum to avoid abuse.
 ^- Interceptor applies its Air Superiority bonus while defending as well.
 ^- Ground units can attack needlejet in flight without Air Superiority.
+^- Probe defends at {-50%} against any other unit than probe regardless of its armor.
 
 #CONCEPT6
 Unit cost is completely reworked toward simplification and adopting Civ 1/2 progression.

@@ -804,6 +804,7 @@ void populateUnitAirClusters(int const factionId, int const chassisId, int const
 /*
 The time a passenger waits for a transport, one for the whole sea: the average time the closest transport needs to get to a random place
 when the transports are spread evenly over the sea, or the time to build one and to bring it from the closest shipyard if that is shorter.
+For our own faction the wait also has the round trips the transports make for the passengers already waiting or aboard.
 The passenger pays half of the wait entering the sea and half leaving it, so the travel time is the same both ways, as the landmarks need it.
 */
 void populateSeaTransportWaitTimes(int factionId)
@@ -818,14 +819,16 @@ void populateSeaTransportWaitTimes(int factionId)
 	std::vector<double> &seaTransportWaitTimes = getRouteMap(factionId).seaTransportWaitTimes;
 	seaTransportWaitTimes.resize(*MapAreaTiles); std::fill(seaTransportWaitTimes.begin(), seaTransportWaitTimes.end(), INF);
 	
+	robin_hood::unordered_flat_map<int, SeaTransportInfo> &seaTransportInfos = getRouteMap(factionId).seaTransportInfos;
+	seaTransportInfos.clear();
+	
 	// size, transports and shipyards of every sea
 	
-	struct Sea
+	struct Sea : SeaTransportInfo
 	{
-		int size = 0;
-		int transportCount = 0;
-		int shipyardCount = 0;
+		int passengerCount = 0;
 		int buildTime = INT_MAX;
+		int mineralSurplus = 0;
 		double waitTime = INF;
 	};
 	
@@ -845,7 +848,9 @@ void populateSeaTransportWaitTimes(int factionId)
 		if (Vehs[vehicleId].faction_id != factionId || !isSeaTransportVehicle(vehicleId))
 			continue;
 		
-		seas[seaClusters.at(getVehicleMapTile(vehicleId) - *MapTiles)].transportCount++;
+		Sea &sea = seas[seaClusters.at(getVehicleMapTile(vehicleId) - *MapTiles)];
+		sea.transportCount++;
+		sea.seatCount += getTransportCapacity(vehicleId);
 		
 	}
 	
@@ -859,11 +864,118 @@ void populateSeaTransportWaitTimes(int factionId)
 		Sea &sea = seas[seaClusters.at(getBaseMapTile(baseId) - *MapTiles)];
 		sea.shipyardCount++;
 		sea.buildTime = std::min(sea.buildTime, getBaseItemBuildTime(baseId, factionInfo.bestSeaTransportUnitId, false));
+		sea.mineralSurplus += std::max(0, Bases[baseId].mineral_surplus);
+		
+	}
+	
+	// the passengers of our faction: the land vehicles aboard and those who cannot walk to their target
+	// a passenger on land counts for every sea of its landmass
+	
+	if (factionId == aiFactionId)
+	{
+		std::map<int, std::set<int>> &landmassSeas = getRouteMap(factionId).landmassSeas;
+		landmassSeas.clear();
+		
+		for (MAP *tile = *MapTiles; tile < *MapTiles + *MapAreaTiles; tile++)
+		{
+			if (is_ocean(tile))
+				continue;
+			
+			for (MAP *adjacentTile : getAdjacentTiles(tile))
+			{
+				int seaCluster = seaClusters.at(adjacentTile - *MapTiles);
+				
+				if (is_ocean(adjacentTile) && seaCluster != -1)
+				{
+					landmassSeas[tile->region].insert(seaCluster);
+				}
+				
+			}
+			
+		}
+		
+		std::map<int, int> landmassVehicleCounts;
+		
+		for (int vehicleId = 0; vehicleId < *VehCount; vehicleId++)
+		{
+			if (Vehs[vehicleId].faction_id != factionId || Vehs[vehicleId].triad() != TRIAD_LAND)
+				continue;
+			
+			MAP *vehicleTile = getVehicleMapTile(vehicleId);
+			MAP *target = getVehicleTarget(vehicleId);
+			bool aboard = getVehicleTransportId(vehicleId) != -1;
+			
+			if (!aboard && is_ocean(vehicleTile))
+			{
+				seas[seaClusters.at(vehicleTile - *MapTiles)].awayVehicleCount++;
+			}
+			else if (!aboard)
+			{
+				landmassVehicleCounts[vehicleTile->region]++;
+			}
+			
+			if (!aboard && (target == nullptr || target == vehicleTile || (!is_ocean(vehicleTile) && target->region == vehicleTile->region)))
+				continue;
+			
+			if (is_ocean(vehicleTile))
+			{
+				Sea &sea = seas[seaClusters.at(vehicleTile - *MapTiles)];
+				sea.passengerCount++;
+				sea.aboardCount += aboard ? 1 : 0;
+			}
+			else
+			{
+				for (int seaCluster : landmassSeas[vehicleTile->region])
+				{
+					seas[seaCluster].passengerCount++;
+				}
+				
+			}
+			
+		}
+		
+		// the vehicles away from the main land
+		
+		int mainLandVehicleCount = 0;
+		
+		for (auto const &[landmass, vehicleCount] : landmassVehicleCounts)
+		{
+			mainLandVehicleCount = std::max(mainLandVehicleCount, vehicleCount);
+		}
+		
+		for (auto const &[landmass, vehicleCount] : landmassVehicleCounts)
+		{
+			// the first of the biggest ones is the main land
+			
+			if (vehicleCount == mainLandVehicleCount)
+			{
+				mainLandVehicleCount = INT_MAX;
+				continue;
+			}
+			
+			for (int seaCluster : landmassSeas[landmass])
+			{
+				seas[seaCluster].awayVehicleCount += vehicleCount;
+			}
+			
+		}
+		
+		// the turns all the shipyards of the sea together need to build one transport
+		
+		for (auto &[seaCluster, sea] : seas)
+		{
+			if (sea.shipyardCount > 0)
+			{
+				sea.transportCostTurns = static_cast<double>(Rules->mineral_cost_multi * Units[factionInfo.bestSeaTransportUnitId].cost) / static_cast<double>(std::max(1, sea.mineralSurplus));
+			}
+			
+		}
 		
 	}
 	
 	// wait times
 	// the average distance to the closest of N places spread evenly over an area is 0.5 * sqrt(area / N)
+	// a passenger does not wait for itself, so one of the passengers is not counted
 	
 	double speed = static_cast<double>(std::max(1, factionInfo.bestSeaTransportUnitSpeed));
 	
@@ -871,13 +983,27 @@ void populateSeaTransportWaitTimes(int factionId)
 	{
 		if (sea.transportCount > 0)
 		{
-			sea.waitTime = 0.5 * sqrt(static_cast<double>(sea.size) / static_cast<double>(sea.transportCount)) / speed;
+			double roundTripTime = 2.0 * 0.5 * sqrt(static_cast<double>(sea.size)) / speed;
+			double queueTime = static_cast<double>(std::max(0, sea.passengerCount - 1)) / static_cast<double>(std::max(1, sea.seatCount)) * roundTripTime;
+			sea.waitTime = 0.5 * sqrt(static_cast<double>(sea.size) / static_cast<double>(sea.transportCount)) / speed + queueTime;
 		}
 		
 		if (sea.shipyardCount > 0)
 		{
-			double shipyardWaitTime = static_cast<double>(sea.buildTime) + 0.5 * sqrt(static_cast<double>(sea.size) / static_cast<double>(sea.shipyardCount)) / speed;
-			sea.waitTime = std::min(sea.waitTime, shipyardWaitTime);
+			sea.waitTime = std::min(sea.waitTime, static_cast<double>(sea.buildTime) + 0.5 * sqrt(static_cast<double>(sea.size) / static_cast<double>(sea.shipyardCount)) / speed);
+		}
+		
+		seaTransportInfos[seaCluster] = sea;
+		
+		if (factionId == aiFactionId && (sea.transportCount > 0 || sea.shipyardCount > 0))
+		{
+			debug
+			(
+				"\tsea %d size=%4d transports=%2d seats=%2d passengers=%2d aboard=%2d shipyards=%2d buildTime=%3d transportCostTurns=%5.1f waitTime=%5.1f\n"
+				, seaCluster, sea.size, sea.transportCount, sea.seatCount, sea.passengerCount, sea.aboardCount, sea.shipyardCount
+				, sea.shipyardCount > 0 ? sea.buildTime : -1, sea.transportCostTurns == INF ? -1.0 : sea.transportCostTurns
+				, sea.waitTime == INF ? -1.0 : sea.waitTime
+			);
 		}
 		
 	}
@@ -3145,6 +3271,173 @@ int getSeaCluster(MAP const* tile)
 	int tileIndex = tile - *MapTiles;
 	return aiFactionMovementInfo.routeMap.seaClusters.at(tileIndex);
 	
+}
+
+// the transportation of our faction in the sea
+SeaTransportInfo getSeaTransportInfo(int seaCluster)
+{
+	auto &seaTransportInfos = aiFactionMovementInfo.routeMap.seaTransportInfos;
+	auto iterator = seaTransportInfos.find(seaCluster);
+	
+	return iterator == seaTransportInfos.end() ? SeaTransportInfo() : iterator->second;
+	
+}
+
+/*
+How easily a land unit gets a place on a sea transport.
+An artifact goes with the formers: aliens and rivals may take it while it lies outside of a base.
+The same weight tells when the sea opens for the class (getSeaCrossingCoefficient) and how long the class may wait before production orders one more transport,
+so a unit never waits for a transport production would not build for it.
+*/
+double getPassengerClassWeight(int unitId)
+{
+	return
+		isColonyUnit(unitId) ? conf.ai_transport_class_weight_colony :
+		isFormerUnit(unitId) || isArtifactUnit(unitId) ? conf.ai_transport_class_weight_former :
+		conf.ai_transport_class_weight_other
+	;
+}
+
+/*
+The multiplier of the goal gain for crossing one sea.
+It falls as a transport gets more expensive for the shipyards of the sea; 0 = the sea is closed for the unit.
+The colonies always may go unless there is neither a transport nor a shipyard.
+*/
+static double getSeaCoefficient(int unitId, int seaCluster, double closingMargin)
+{
+	SeaTransportInfo seaTransportInfo = getSeaTransportInfo(seaCluster);
+	
+	if (seaTransportInfo.transportCount == 0 && seaTransportInfo.shipyardCount == 0)
+		return 0.0;
+	
+	double closingTurns = conf.ai_transport_closing_turns * getPassengerClassWeight(unitId) * closingMargin;
+	double coefficient = seaTransportInfo.transportCostTurns >= closingTurns ? 0.0 : 1.0 - seaTransportInfo.transportCostTurns / closingTurns;
+	
+	return isColonyUnit(unitId) ? std::max(conf.ai_transport_colony_min_coefficient, coefficient) : coefficient;
+	
+}
+
+/*
+The multiplier of the goal gain for crossing the seas between the tiles: the best sea both of them lie at, or one sea after another if there is none.
+*/
+static double getSeasCoefficient(int unitId, MAP const *origin, MAP const *destination, double closingMargin)
+{
+	std::map<int, std::set<int>> const &landmassSeas = aiFactionMovementInfo.routeMap.landmassSeas;
+	
+	auto getSeas = [&](MAP const *tile) -> std::set<int>
+	{
+		if (aiData.getTileInfo(tile).ocean)
+			return {getSeaCluster(tile)};
+		
+		auto iterator = landmassSeas.find(tile->region);
+		return iterator == landmassSeas.end() ? std::set<int>() : iterator->second;
+		
+	};
+	
+	std::set<int> originSeas = getSeas(origin);
+	std::set<int> destinationSeas = getSeas(destination);
+	
+	double originCoefficient = 0.0;
+	double destinationCoefficient = 0.0;
+	double commonCoefficient = 0.0;
+	
+	for (int seaCluster : originSeas)
+	{
+		double coefficient = getSeaCoefficient(unitId, seaCluster, closingMargin);
+		originCoefficient = std::max(originCoefficient, coefficient);
+		
+		if (destinationSeas.count(seaCluster) != 0)
+		{
+			commonCoefficient = std::max(commonCoefficient, coefficient);
+		}
+		
+	}
+	
+	for (int seaCluster : destinationSeas)
+	{
+		destinationCoefficient = std::max(destinationCoefficient, getSeaCoefficient(unitId, seaCluster, closingMargin));
+	}
+	
+	return std::max(commonCoefficient, originCoefficient * destinationCoefficient);
+	
+}
+
+// whether a land unit cannot walk between the tiles
+static bool isSeaCrossed(MAP const *origin, MAP const *destination)
+{
+	if (origin == destination)
+		return false;
+	
+	if (aiData.getTileInfo(origin).ocean || aiData.getTileInfo(destination).ocean || origin->region != destination->region)
+		return true;
+	
+	// a tile nobody can enter now has no cluster: it is approached from the same landmass
+	
+	int originLandCluster = getLandCluster(origin);
+	int destinationLandCluster = getLandCluster(destination);
+	return originLandCluster != -1 && destinationLandCluster != -1 && originLandCluster != destinationLandCluster;
+	
+}
+
+/*
+The multiplier of the gain of a goal a unit needs a sea transport for, 1 if it does not need one.
+*/
+double getUnitSeaCrossingCoefficient(int unitId, MAP const *origin, MAP const *destination)
+{
+	if (getUnit(unitId)->triad() != TRIAD_LAND || !isSeaCrossed(origin, destination))
+		return 1.0;
+	
+	return getSeasCoefficient(unitId, origin, destination, 1.0);
+	
+}
+
+/*
+Same for the existing vehicle.
+A vehicle on board finishes its trip, and the one on its way to the destination already keeps it a little longer when the sea is about to close.
+*/
+double getVehicleSeaCrossingCoefficient(int vehicleId, MAP const *destination)
+{
+	VEH *vehicle = getVehicle(vehicleId);
+	MAP *vehicleTile = getVehicleMapTile(vehicleId);
+	
+	if (vehicle->triad() != TRIAD_LAND || !isSeaCrossed(vehicleTile, destination) || getVehicleTransportId(vehicleId) != -1)
+		return 1.0;
+	
+	return getSeasCoefficient(vehicle->unit_id, vehicleTile, destination, getVehicleTarget(vehicleId) == destination ? 1.25 : 1.0);
+	
+}
+
+/*
+Whether a goal of a combat unit (defense, pod, hunt) that needs a sea transport is too far to be taken.
+Such goals are always replaced by others on a long way, so the unit would only occupy the transport; a local goal substitutes them.
+The travel time includes the wait for the transport.
+*/
+bool isUnitSeaGoalTooFar(int unitId, MAP const *origin, MAP const *destination, double travelTime)
+{
+	return getUnit(unitId)->triad() == TRIAD_LAND && isSeaCrossed(origin, destination) && travelTime > conf.ai_transport_combat_goal_time;
+}
+
+/*
+Same for the existing vehicle.
+Any goal of a vehicle on board needs the transport. A vehicle on its way to the destination keeps it a little longer.
+*/
+bool isVehicleSeaGoalTooFar(int vehicleId, MAP const *destination, double travelTime)
+{
+	VEH *vehicle = getVehicle(vehicleId);
+	
+	if (vehicle->triad() != TRIAD_LAND || (getVehicleTransportId(vehicleId) == -1 && !isSeaCrossed(getVehicleMapTile(vehicleId), destination)))
+		return false;
+	
+	return travelTime > conf.ai_transport_combat_goal_time * (getVehicleTarget(vehicleId) == destination ? 1.25 : 1.0);
+	
+}
+
+/*
+Whether the vehicle may take a sea transport to a destination it can walk to.
+*/
+bool isSeaOpenForVehicle(int vehicleId, MAP const *destination)
+{
+	return getSeasCoefficient(getVehicle(vehicleId)->unit_id, getVehicleMapTile(vehicleId), destination, getVehicleTarget(vehicleId) == destination ? 1.25 : 1.0) > 0.0;
 }
 
 int getVehicleSeaCluster(int vehicleId)

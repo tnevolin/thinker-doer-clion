@@ -1,5 +1,7 @@
 #pragma once
 
+#include <map>
+#include <set>
 #include "wtp_robin_hood.h"
 
 #include "main.h"
@@ -154,6 +156,24 @@ struct ImpedimentField
 };
 
 /**
+The transportation in one sea.
+*/
+struct SeaTransportInfo
+{
+	int size = 0;
+	int transportCount = 0;
+	int seatCount = 0;
+	int shipyardCount = 0;
+	// the passengers on board
+	int aboardCount = 0;
+	// our land vehicles around this sea but away from our main land: in the sea bases and on the other landmasses; for the player faction only
+	// the main land is the landmass with most of our land vehicles
+	int awayVehicleCount = 0;
+	// the turns all the shipyards together need to build one transport, INF without shipyards; for the player faction only
+	double transportCostTurns = INF;
+};
+
+/**
 The map data the travel times of one faction are found from, as that faction sees the map.
 The landmarks and A* read one of these and do not know whose it is.
 */
@@ -171,6 +191,11 @@ struct RouteMap
 	// the time until a transport can be at the tile; unfriendly units slow a transport down, they do not stop it
 	// [tileIndex] = waitTime
 	std::vector<double> seaTransportWaitTimes;
+	// [clusterIndex]
+	robin_hood::unordered_flat_map<int, SeaTransportInfo> seaTransportInfos;
+	// the seas around every landmass; for the player faction only
+	// [region]
+	std::map<int, std::set<int>> landmassSeas;
 	
 	// the seas by the terrain; a friendly port is a part of its sea
 	// [tileIndex] = clusterIndex
@@ -250,6 +275,13 @@ void populateAirbases(int factionId);
 MAP *getNearestAirbase(int factionId, MAP const *tile);
 void populateUnitAirClusters(int factionId, int chassisId, int unitSpeed);
 void populateSeaTransportWaitTimes(int factionId);
+SeaTransportInfo getSeaTransportInfo(int seaCluster);
+double getVehicleSeaCrossingCoefficient(int vehicleId, MAP const *destination);
+double getUnitSeaCrossingCoefficient(int unitId, MAP const *origin, MAP const *destination);
+bool isSeaOpenForVehicle(int vehicleId, MAP const *destination);
+bool isUnitSeaGoalTooFar(int unitId, MAP const *origin, MAP const *destination, double travelTime);
+bool isVehicleSeaGoalTooFar(int vehicleId, MAP const *destination, double travelTime);
+double getPassengerClassWeight(int unitId);
 void populateSeaClusters(int factionId);
 void populateLandTransportedClusters(int factionId);
 void populateSeaLandmarks(int factionId);

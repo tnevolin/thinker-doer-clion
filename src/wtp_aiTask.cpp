@@ -977,7 +977,17 @@ bool Task::isAttackPaying(int vehicleId, int defenderVehicleId, bool artillery) 
 		* effectCoefficient
 	;
 
-	double winningProbability = getWinningProbability(combatEffect);
+	// an alien stack may be captured instead: without a fight and a loss
+
+	double alienCaptureChance = 0.0;
+	auto enemyStackIterator = aiData.enemyStacks.find(attackTarget);
+
+	if (!artillery && vehicle.triad() != TRIAD_AIR && enemyStackIterator != aiData.enemyStacks.end())
+	{
+		alienCaptureChance = getAlienCaptureChance(enemyStackIterator->second, effectCoefficient >= 1.0);
+	}
+
+	double winningProbability = alienCaptureChance + (1.0 - alienCaptureChance) * getWinningProbability(combatEffect);
 	double loss = vehicle.is_missile() ? ownValue : (1.0 - winningProbability) * ownValue;
 
 	return killValue * winningProbability - loss - retaliationLoss > 0.0;

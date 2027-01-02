@@ -21,6 +21,8 @@
 * Attack on a stack shared by several factions affects only units of factions the attacker is at war with. Others are left untouched.
 * Enemy base holding only own or pact units can be captured by moving or airdropping into it.
 * Ships captured by Marine Detachment are moved to the attacker's tile.
+* Probe defense penalty is 50% for all probes regardless of their armor when attacked by any other unit than probe. Previously unarmored probe had practically no defense and armored probe had no penalty.
+  * thinker.ini: probe_defense_penalty.
 * Launcher accepts save file path with spaces.
 * thinker.ini
   * Added settings for AI defense, march, travel risk, expansion, transports, probes, and terraforming. See comments in the file.

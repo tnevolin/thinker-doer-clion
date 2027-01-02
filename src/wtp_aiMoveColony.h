@@ -39,7 +39,7 @@ double const PLACEMENT_CONGESTION[PLACEMENT_CONGESTION_PROXIMITY_MAX + 1] =
 struct YieldInfo
 {
 	double nutrientSurplus;
-	double resourceScore;
+	double value;
 };
 
 struct TileExpansionInfo
@@ -55,8 +55,8 @@ struct TileExpansionInfo
 	double buildSitePlacementScore = 0.0;
 //	double buildSiteYieldScore = 0.0;
 	double buildSiteScore = 0.0;
-	// the time the closest rival needs to get to the site
-	double rivalTravelTime = INF;
+	// the time the closest rival colony needs to come close enough to claim the site by itself, without a transport
+	double rivalClaimTime = INF;
 	// the time the closest enemy needs to get to the site
 	double enemyTravelTime = INF;
 };

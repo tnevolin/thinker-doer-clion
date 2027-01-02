@@ -187,7 +187,7 @@ def add_vehicle(s, faction, unit_id, x, y):
     """Appends a vehicle the way veh_init + veh_clear + veh_drop leave it."""
     unit = s.unit(unit_id)
     assert unit["flags"] & 1, "unit %d is not active" % unit_id
-    assert unit_id // 64 == faction, "unit %d belongs to faction %d" % (unit_id, unit_id // 64)
+    assert unit_id < 64 or unit_id // 64 == faction, "unit %d belongs to faction %d" % (unit_id, unit_id // 64)
     n = len(s.vehs) // VEH_SIZE
     base = base_at(s, x, y)
     home = base["i"] if base and base["faction"] == faction and unit["plan"] != 8 else -1

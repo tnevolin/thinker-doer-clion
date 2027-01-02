@@ -77,7 +77,14 @@ struct TileTerraformingInfo
 struct WorkerGain
 {
 	double gain;
+	// nullptr for a specialist
 	MAP *tile;
+	// what the citizen adds to the base
+	double nutrient;
+	double mineral;
+	double energy;
+	// a present citizen is there
+	bool worked;
 };
 struct BaseTerraformingInfo
 {
@@ -95,10 +102,10 @@ struct BaseTerraformingInfo
 	double labsValue;
 	// citizen allocation pool: one entry per available workable tile (current, unimproved yield) plus
 	// one entry per available advanced specialist type for each available citizen slot. Used to value a
-	// terraforming option by its effect on the pool's top-N sum rather than its raw absolute yield.
+	// terraforming option by its effect on the citizens rather than its raw absolute yield.
 	std::vector<WorkerGain> allocationPool;
-	// N: current non-doctor population + configured future citizen slots
-	int availableCitizenCount = 0;
+	// value of the configured future citizens compared to a present one: reduced by the time until they come
+	std::vector<double> futureCitizenCoefficients;
 
 	double getIntakeGain(ResourceYield const& yield, int economy, int labs) const;
 
@@ -156,6 +163,8 @@ struct TerraformingOptionScore
 	// those of them that wait for a prerequisite
 	robin_hood::unordered_flat_set<FormerItem> unavailableActions;
 	double incomeGain;
+	// tile yield with the option completed
+	ResourceYield improvedYield;
 	// orders candidate sites only; never used as a value
 	double siteScore = 0.0;
 	int terraformingTime;

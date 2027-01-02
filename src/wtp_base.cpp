@@ -1760,11 +1760,19 @@ double getBaseSurplusGain()
 }
 double getBaseSurplusGain(BASE const &base)
 {
+	double gain = getBaseSurplusGain(base.pop_size, base.nutrient_surplus, base.mineral_surplus, base.economy_total + base.labs_total);
+	trace_flush("nutrientSurplus = %d mineralSurplus = %d energySurplus = %d gain = %5.2f\n", base.nutrient_surplus, base.mineral_surplus, base.economy_total + base.labs_total, gain);
+
+	return gain;
+
+}
+double getBaseSurplusGain(int popSize, double nutrientSurplus, double mineralSurplus, double energySurplus)
+{
 	// compute gain
 
-	double income = conf.worker_algorithm_mineral_preference * base.mineral_surplus + conf.worker_algorithm_energy_preference * (base.economy_total + base.labs_total);
-	double populationGrowth = static_cast<double>(base.nutrient_surplus) / static_cast<double>((base.pop_size + 1) * Rules->nutrient_cost_multi);
-	double relativePopulationGrowth = populationGrowth / static_cast<double>(base.pop_size);
+	double income = conf.worker_algorithm_mineral_preference * mineralSurplus + conf.worker_algorithm_energy_preference * energySurplus;
+	double populationGrowth = nutrientSurplus / static_cast<double>((popSize + 1) * Rules->nutrient_cost_multi);
+	double relativePopulationGrowth = populationGrowth / static_cast<double>(popSize);
 	double incomeGrowth = income * relativePopulationGrowth;
 
 	double incomeGain = income;
@@ -1773,8 +1781,6 @@ double getBaseSurplusGain(BASE const &base)
 		+ incomeGain
 		+ incomeGrowthGain
 	;
-
-	trace_flush("income = %5.2f incomeGain = %5.2f populationGrowth = %7.4f relativePopulationGrowth = %7.4f incomeGrowth = %7.4f incomeGrowthGain = %7.4f gain = %5.2f\n", income, incomeGain, populationGrowth, relativePopulationGrowth, incomeGrowth, incomeGrowthGain, gain);
 
 	return gain;
 

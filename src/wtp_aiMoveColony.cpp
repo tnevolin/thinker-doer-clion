@@ -235,7 +235,7 @@ void analyzeBasePlacementSites()
 	
 	// populate buildSites
 	
-	std::vector<int> rivalVehicleIds = getRivalVehicleIds(true);
+	std::vector<int> rivalVehicleIds = getRivalColonyVehicleIds();
 	std::vector<int> enemyVehicleIds = getBuildSiteEnemyVehicleIds();
 	
 	for (MAP *tile = *MapTiles; tile < *MapTiles + *MapAreaTiles; tile++)
@@ -250,8 +250,8 @@ void analyzeBasePlacementSites()
 		// add to buildSites
 		
 		buildSites.push_back(tile);
-		tileExpansionInfo.rivalTravelTime = getRivalTravelTime(rivalVehicleIds, tile);
-		tileExpansionInfo.enemyTravelTime = getRivalTravelTime(enemyVehicleIds, tile);
+		tileExpansionInfo.rivalClaimTime = getRivalTravelTime(rivalVehicleIds, tile, conf.ai_race_colony_range, false);
+		tileExpansionInfo.enemyTravelTime = getRivalTravelTime(enemyVehicleIds, tile, 0, true);
 		
 		// base gain
 		
@@ -413,9 +413,9 @@ void analyzeBasePlacementSites()
 			if (travelTime == INF)
 				continue;
 			
-			// a rival gets there first
+			// a rival may claim it first
 			
-			if (isRaceLost(travelTime, tileExpansionInfo.rivalTravelTime))
+			if (isBuildSiteRaceLost(vehicleTile, tile, travelTime, tileExpansionInfo.rivalClaimTime))
 				continue;
 			
 			// an enemy is around
@@ -426,7 +426,14 @@ void analyzeBasePlacementSites()
 				continue;
 			}
 			
-			double travelTimeCoefficient = getExponentialCoefficient(conf.ai_expansion_travel_time_scale, travelTime);
+			// a site across the sea is worth less the more expensive a transport is
+			
+			double seaCrossingCoefficient = getVehicleSeaCrossingCoefficient(vehicleId, tile);
+			
+			if (seaCrossingCoefficient <= 0.0)
+				continue;
+			
+			double travelTimeCoefficient = getExponentialCoefficient(conf.ai_expansion_travel_time_scale, travelTime) * seaCrossingCoefficient;
 			
 			// get combined score
 			
@@ -525,7 +532,7 @@ void analyzeBasePlacementSites()
 			
 			// the site is closed for this colony: do not swap to it
 			
-			if (isRaceLost(travelTime, destinationExpansionInfo.rivalTravelTime) || isBuildSiteEndangered(travelTime, destinationExpansionInfo.enemyTravelTime))
+			if (isBuildSiteRaceLost(getVehicleMapTile(vehicleId), destination, travelTime, destinationExpansionInfo.rivalClaimTime) || isBuildSiteEndangered(travelTime, destinationExpansionInfo.enemyTravelTime))
 			{
 				travelTime = INF;
 			}
@@ -645,25 +652,25 @@ void analyzeBasePlacementSites()
 
 /**
 Computes build location future base gain.
-Simulates a normal development of the base with all tiles improved: citizens are added as the food allows, one tile each.
-The base keeps the balance between the growth and the resources by the required ratio of
-	<growth speed> / <resources>, where <growth speed> = <nutrient surplus> / <nutrient box size>.
-Gain is the average resources of the base in the last turns of the simulation.
-For a base with a slowing growth it is about the same as the infinite sum of its resources discounted with the simulation time scale.
+Sums the values of the base tiles from the best one to the worst one, each next one is discounted more as it is worked later.
+The tile value is the resource score of its yield without the citizen food.
+A tile that does not feed its citizen is counted only while the base has enough food surplus for it.
+The sum is scaled to the average income of the base.
 */
 double getBuildSiteBaseGain(MAP *buildSite)
 {
-	constexpr int SIMULATION_TURNS = 50;
-	constexpr int AVERAGING_TURNS = 20;
+	// resource score of the base tile itself is a minor penalty: it only orders otherwise equal sites
+
+	constexpr double BASE_TILE_WASTE_COEFFICIENT = 0.02;
 
 	if constexpr (TRACE)
 	{
 		debug("getBuildSiteBaseGain %s\n", getLocationString(buildSite));
 	}
 
-	// tile yieldInfos
+	Profiling::start("summarize tile values", "moveColonyStrategy");
 
-	Profiling::start("summarize tile yield scores", "moveColonyStrategy");
+	// tile yieldInfos
 
 	std::vector<YieldInfo> yieldInfos;
 
@@ -673,120 +680,72 @@ double getBuildSiteBaseGain(MAP *buildSite)
 
 		Resource &estimatedYield = tileExpansionInfo.estimatedYield;
 		double nutrientSurplus = estimatedYield.nutrient - static_cast<double>(Rules->nutrient_intake_req_citizen);
-		double resourceScore = getResourceScore(estimatedYield.mineral, estimatedYield.energy);
+		double value = getResourceScore(nutrientSurplus, estimatedYield.mineral, estimatedYield.energy);
 
 		// reduce value for tiles in existing base radius
 
 		if (map_has_item(tile, BIT_BASE_RADIUS))
 		{
 			nutrientSurplus *= 0.75;
-			resourceScore *= 0.75;
+			value *= 0.75;
 		}
 
 		// add bonus for monolith as it does not need to be terraformed
 
 		if (map_has_item(tile, BIT_MONOLITH))
 		{
-			resourceScore += 2.0;
+			value += 2.0;
 		}
 
-		yieldInfos.push_back({nutrientSurplus, resourceScore});
+		// a tile that costs more food than it brings is not worked
+
+		if (value <= 0.0)
+			continue;
+
+		yieldInfos.push_back({nutrientSurplus, value});
 
 	}
 
-	Profiling::stop("summarize tile yield scores");
+	std::sort(yieldInfos.begin(), yieldInfos.end(), [](YieldInfo const &a, YieldInfo const &b) { return std::tie(a.value, a.nutrientSurplus) > std::tie(b.value, b.nutrientSurplus); });
 
-	if (yieldInfos.empty())
-		return 0.0;
+	// base square, then the best tile the base can feed, and so on
 
-	Profiling::start("simulate base development", "moveColonyStrategy");
-
-	int nutrientCostFactor = mod_cost_factor(aiFactionId, RSC_NUTRIENT, -1);
-
-	int popSize = 0;
-	double nutrientBoxSize = 0.0;
-	double nutrientAccumulated = 0.0;
 	double nutrientSurplus = static_cast<double>(ResInfo->base_sq.nutrient);
-	double resourceScore = getResourceScore(ResInfo->base_sq.mineral, ResInfo->base_sq.energy);
-	double resourceScoreSum = 0.0;
+	double valueSum = getResourceScore(ResInfo->base_sq.nutrient, ResInfo->base_sq.mineral, ResInfo->base_sq.energy);
+	double weight = 1.0;
+	int tileCount = 0;
 
-	for (int turn = 0; turn < SIMULATION_TURNS; turn++)
+	while (true)
 	{
-		// new citizen
+		auto yieldInfoIterator = std::find_if(yieldInfos.begin(), yieldInfos.end(), [nutrientSurplus](YieldInfo const &yieldInfo) { return nutrientSurplus + yieldInfo.nutrientSurplus >= 0.0; });
 
-		if (nutrientAccumulated >= nutrientBoxSize && !yieldInfos.empty())
-		{
-			popSize++;
-			nutrientBoxSize = static_cast<double>(nutrientCostFactor * (1 + popSize));
-			nutrientAccumulated = 0.0;
+		if (yieldInfoIterator == yieldInfos.end())
+			break;
 
-			// the most resources among the tiles keeping the required ratio, or the most nutrients if there are none
+		nutrientSurplus += yieldInfoIterator->nutrientSurplus;
+		valueSum += weight * yieldInfoIterator->value;
+		weight *= conf.ai_expansion_tile_decay;
+		tileCount++;
 
-			size_t bestIndex = 0;
-			bool bestAllowed = false;
-
-			for (size_t index = 0; index < yieldInfos.size(); index++)
-			{
-				YieldInfo const &yieldInfo = yieldInfos.at(index);
-				YieldInfo const &bestYieldInfo = yieldInfos.at(bestIndex);
-
-				double growthSpeed = (nutrientSurplus + yieldInfo.nutrientSurplus) / nutrientBoxSize;
-				bool allowed = growthSpeed >= conf.ai_expansion_required_growth_ratio * (resourceScore + yieldInfo.resourceScore);
-
-				bool better;
-				if (index == 0 || allowed != bestAllowed)
-				{
-					better = index == 0 || allowed;
-				}
-				else if (allowed)
-				{
-					better = std::make_pair(yieldInfo.resourceScore, yieldInfo.nutrientSurplus) > std::make_pair(bestYieldInfo.resourceScore, bestYieldInfo.nutrientSurplus);
-				}
-				else
-				{
-					better = std::make_pair(yieldInfo.nutrientSurplus, yieldInfo.resourceScore) > std::make_pair(bestYieldInfo.nutrientSurplus, bestYieldInfo.resourceScore);
-				}
-
-				if (better)
-				{
-					bestIndex = index;
-					bestAllowed = allowed;
-				}
-
-			}
-
-			nutrientSurplus += yieldInfos.at(bestIndex).nutrientSurplus;
-			resourceScore += yieldInfos.at(bestIndex).resourceScore;
-			yieldInfos.erase(yieldInfos.begin() + bestIndex);
-
-		}
-
-		// base turn
-
-		nutrientAccumulated = std::max(0.0, nutrientAccumulated + nutrientSurplus);
-
-		if (turn >= SIMULATION_TURNS - AVERAGING_TURNS)
-		{
-			resourceScoreSum += resourceScore;
-		}
+		yieldInfos.erase(yieldInfoIterator);
 
 	}
 
-	Profiling::stop("simulate base development");
+	Profiling::stop("summarize tile values");
 
-	double gain = resourceScoreSum / static_cast<double>(AVERAGING_TURNS);
+	double gain = conf.ai_expansion_site_value_scale * valueSum;
 
 	// reduce gain for wasting land base tile resources
 
 	if (buildSite->is_land())
 	{
 		double baseTileWaste = getResourceScore(map_rainfall(buildSite), map_rockiness(buildSite), map_elevation(buildSite));
-		gain -= baseTileWaste / static_cast<double>(SIMULATION_TURNS);
+		gain -= BASE_TILE_WASTE_COEFFICIENT * baseTileWaste;
 	}
 
 	if constexpr (TRACE)
 	{
-		debug("\tpopSize=%d nutrientSurplus=%5.2f resourceScore=%5.2f gain=%5.2f\n", popSize, nutrientSurplus, resourceScore, gain);
+		debug("\ttileCount=%d nutrientSurplus=%5.2f valueSum=%5.2f gain=%5.2f\n", tileCount, nutrientSurplus, valueSum, gain);
 	}
 
 	return gain;
@@ -946,7 +905,7 @@ double getBuildSitePlacementScore(MAP *tile)
 	// discourage near edge placement
 	
 	int edgeMargin = std::min(y, *MapAreaY - 1 - y);
-	if (!*MapToggleFlat)
+	if (map_is_flat())
 	{
 		edgeMargin = std::min(edgeMargin, std::min(x, *MapAreaX - 1 - x));
 	}
@@ -1485,12 +1444,19 @@ Resource getEstimatedTileYield(MAP *tile)
 		ResourceYield yield = getImprovedYield(-1, tile, {});
 		averageYield = {static_cast<double>(yield.nutrient), static_cast<double>(yield.mineral), static_cast<double>(yield.energy)};
 	}
+	else if (is_ocean_deep(tile) && !(MFactions[aiFactionId].is_aquatic() && has_tech(TECH_EcoEng2, aiFactionId)))
+	{
+		// deep ocean is improved by aquatic faction with Adv. Ecological Engineering only
+
+		ResourceYield yield = getImprovedYield(-1, tile, {});
+		averageYield = {static_cast<double>(yield.nutrient), static_cast<double>(yield.mineral), static_cast<double>(yield.energy)};
+	}
 	else if (ocean)
 	{
 		// average of mining platform and tidal harness
 
-		ResourceYield miningPlatformYield = getImprovedYield(-1, tile, {FORMER_FARM, FORMER_MINE});
-		ResourceYield tidalHarnessYield = getImprovedYield(-1, tile, {FORMER_FARM, FORMER_SOLAR});
+		ResourceYield miningPlatformYield = getImprovedYield(-1, tile, {FORMER_REMOVE_FUNGUS, FORMER_FARM, FORMER_MINE});
+		ResourceYield tidalHarnessYield = getImprovedYield(-1, tile, {FORMER_REMOVE_FUNGUS, FORMER_FARM, FORMER_SOLAR});
 
 		averageYield =
 		{

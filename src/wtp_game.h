@@ -11,7 +11,7 @@
 
 // tracing statements
 #ifdef BUILD_DEBUG
-	#define TRACE (DEBUG && false)
+	#define TRACE (DEBUG && true)
 	#define trace(...) if (TRACE) { fprintf(debug_log, __VA_ARGS__); }
 	#define trace_flush(...) if (TRACE) { fprintf(debug_log, __VA_ARGS__); fflush(debug_log); }
 #else

@@ -68,6 +68,8 @@ struct CombatOption
 	double attackValue = 0.0;
 	// the expected loss of the attacker itself
 	double attackLoss = 0.0;
+	// the part of the attack value for the chance to capture the alien stack instead of destroying it
+	double alienCaptureGain = 0.0;
 	// the defenders the attack is expected to destroy, at most one; a capture counts as one
 	double damage = 0.0;
 	// bombardment: it wears the defenders down but does not destroy them

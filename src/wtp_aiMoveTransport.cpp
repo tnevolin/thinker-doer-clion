@@ -6,7 +6,6 @@
 #include "wtp_aiRoute.h"
 #include "wtp_aiMove.h"
 #include "wtp_autoplay.h"
-#include "move.h"
 
 /*
 Assigns a healing task to a damaged, empty transport.
@@ -303,117 +302,14 @@ MAP *getRequestDropoffStop(TransitRequest &transitRequest, int transportSpeed)
 
 }
 
-/*
-The turns the transports of the sea cluster need to deliver everybody waiting, aboard or on the way to the shore:
-the tiles the passengers have to go over the seat-tiles the transports make in a turn. Seats are partly filled and the way
-back is empty, so the share of the seat-tiles that carry somebody falls from a half for 2 seats to a quarter for 16.
-A passenger waiting long counts for more. INF if there are passengers and no transport.
-*/
-double getSeaTransportClearTurns(int seaCluster)
-{
-	int unitId = aiData.factionInfos.at(aiFactionId).bestSeaTransportUnitId;
-
-	if (unitId == -1)
-		return 0.0;
-
-	int unitSpeed = getUnitSpeed(aiFactionId, unitId);
-	double work = 0.0;
-
-	auto addWork = [&](MAP *origin, MAP *destination, double weight)
-	{
-		double travelTime = origin == destination ? 0.0 : getUnitTravelTime(aiFactionId, unitId, unitSpeed, origin, destination);
-
-		if (travelTime != INF)
-		{
-			work += weight * travelTime * unitSpeed;
-		}
-
-	};
-
-	// Thinker's naval invasion: the troops march to the staging base, board there and sail to the landing
-
-	AIPlans const &plan = plans[aiFactionId];
-	MAP *invasionStartTile = plan.naval_start_x < 0 ? nullptr : getMapTile(plan.naval_start_x, plan.naval_start_y);
-	MAP *invasionEndTile = plan.naval_end_x < 0 ? nullptr : getMapTile(plan.naval_end_x, plan.naval_end_y);
-
-	if (invasionStartTile == nullptr || getSeaCluster(invasionStartTile) != seaCluster)
-	{
-		invasionStartTile = nullptr;
-		invasionEndTile = nullptr;
-	}
-
-	// the transports and the passengers aboard
-
-	double capacity = 0.0;
-
-	for (int vehicleId : aiData.seaTransportVehicleIds[seaCluster])
-	{
-		MAP *vehicleTile = getVehicleMapTile(vehicleId);
-		int seats = getTransportCapacity(vehicleId);
-		capacity += seats * getVehicleSpeed(vehicleId) * 0.5 * cbrt(2.0 / std::max(2, seats));
-
-		int troops = getTransportUsedCapacity(vehicleId);
-
-		for (UnloadRequest &unloadRequest : aiData.transportControl.getSeaTransportUnloadRequests(vehicleId))
-		{
-			addWork(vehicleTile, unloadRequest.destination, 1.0);
-			troops--;
-		}
-
-		// the troops Thinker carries have no unload request: they go to the landing
-
-		if (invasionEndTile != nullptr && troops > 0)
-		{
-			addWork(vehicleTile, invasionEndTile, troops);
-		}
-
-	}
-
-	// the passengers at the shore and on the way there
-
-	std::vector<TransitRequest> requests = aiData.transportControl.transitRequests;
-	requests.insert(requests.end(), aiData.transportControl.upcomingRequests.begin(), aiData.transportControl.upcomingRequests.end());
-
-	for (TransitRequest &transitRequest : requests)
-	{
-		if (getSeaCluster(transitRequest.origin) != seaCluster)
-			continue;
-
-		double weight = 1.0 + getWaitingTurns(transitRequest.vehiclePad0) / std::max(1.0, conf.ai_production_transport_clear_turns);
-		addWork(transitRequest.origin, getRequestDropoffStop(transitRequest, unitSpeed), weight);
-
-	}
-
-	// the invasion troops still on land, those with a task are moved by WTP and are not Thinker's troops
-
-	if (invasionStartTile != nullptr && invasionEndTile != nullptr)
-	{
-		for (int vehicleId : aiData.vehicleIds)
-		{
-			if (getVehicle(vehicleId)->triad() == TRIAD_LAND && (isCombatVehicle(vehicleId) || isProbeVehicle(vehicleId)) && invasion_unit(vehicleId) && !hasTask(vehicleId))
-			{
-				addWork(invasionStartTile, invasionEndTile, 1.0);
-			}
-
-		}
-
-	}
-
-	if (work <= 0.0)
-		return 0.0;
-
-	return capacity <= 0.0 ? INF : work / capacity;
-
-}
-
 /**
 Assigns the load and unload tasks to the sea transports without a task.
 Only the next stop is executed and everything is chosen anew every turn.
 
 A transport with passengers aboard heads for their nearest drop-off, a colony first.
 A waiting passenger is taken on the way if its pickup and drop-off together add little to the route (the detour limits above).
-A transport without passengers takes the waiting passenger of the highest value for the time to reach it, then others on the way.
-The value grows with the waiting turns, so nobody waits forever.
+A transport without passengers takes a passenger of the highest class waiting, then others on the way.
+Within the class it is the one of the highest value for the time to reach it, the value grows with the waiting turns.
 
 A transport already sailing to a stop is sticky: the time of its first leg is inflated in proportion to how far the stop turns it
 from the course, so it does not jerk between stops and arrive at none.
@@ -423,6 +319,7 @@ void assignSeaTransportTasks(std::vector<int> const &seaTransportVehicleIds)
 	struct Passenger
 	{
 		TransitRequest *request;
+		double classWeight;
 		double value;
 		MAP *dropoffStop = nullptr;
 	};
@@ -470,18 +367,13 @@ void assignSeaTransportTasks(std::vector<int> const &seaTransportVehicleIds)
 			continue;
 
 		int passengerVehicleId = transitRequest.getVehicleId();
-		double baseValue =
-			passengerVehicleId == -1 ? 1.0 :
-			isColonyVehicle(passengerVehicleId) ? 4.0 :
-			isCombatVehicle(passengerVehicleId) ? 1.0 :
-			2.0
-		;
+		double classWeight = passengerVehicleId == -1 ? 0.0 : getPassengerClassWeight(getVehicle(passengerVehicleId)->unit_id);
 
-		passengers.push_back({&transitRequest, baseValue + getWaitingTurns(transitRequest.vehiclePad0)});
+		passengers.push_back({&transitRequest, classWeight, 1.0 + getWaitingTurns(transitRequest.vehiclePad0)});
 
 	}
 
-	std::stable_sort(passengers.begin(), passengers.end(), [](Passenger const &a, Passenger const &b) { return a.value > b.value; });
+	std::stable_sort(passengers.begin(), passengers.end(), [](Passenger const &a, Passenger const &b) { return a.classWeight != b.classWeight ? a.classWeight > b.classWeight : a.value > b.value; });
 
 	auto getTravelTime = [](Plan const &plan, MAP *origin, MAP *destination)
 	{
@@ -732,7 +624,7 @@ void assignSeaTransportTasks(std::vector<int> const &seaTransportVehicleIds)
 
 				double score = passenger.value / (1.0 + std::max(reachTime, passenger.request->readyTime));
 
-				if (score > bestScore)
+				if (bestPassenger == nullptr || passenger.classWeight > bestPassenger->classWeight || (passenger.classWeight == bestPassenger->classWeight && score > bestScore))
 				{
 					bestPlan = &plan;
 					bestPassenger = &passenger;

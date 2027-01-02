@@ -22,6 +22,8 @@
 // global statistics
 
 double meanNewBaseGain;
+// the bases that build a sea transport for the waiting passengers, see orderSeaTransports
+robin_hood::unordered_flat_set<int> seaTransportBaseIds;
 double landColonyGain;
 
 // global parameters
@@ -44,11 +46,6 @@ constexpr double LAND_ARTILLERY_SATURATION_RATIO = 0.20;
 constexpr double INFANTRY_DEFENSIVE_SATURATION_RATIO = 0.75;
 
 double techStealGain;
-
-// sea transport parameters by sea cluster
-
-// the passenger arrival total of each sea cluster with the transports it has, computed when first needed
-robin_hood::unordered_flat_map<int, double> seaTransportClearTurns;
 
 // military power in count of existing and potential military units cost
 robin_hood::unordered_flat_map<int, double> militaryPowers;
@@ -122,7 +119,6 @@ void productionStrategy()
 	populateFactionProductionData();
 	evaluateGlobalColonyDemand();
 	populateColonyCoverageData();
-	seaTransportClearTurns.clear();
 
 	// set production
 	
@@ -429,6 +425,8 @@ void suggestBaseProductions()
 	Profiling::start("suggestBaseProductions", "productionStrategy");
 	
     debug("\nsuggestBaseProductions - %s\n\n", MFactions[*CurrentFaction].noun_faction);
+	
+	orderSeaTransports();
 	
     for (ProductionDemand &productionDemand : productionDemands)
 	{
@@ -1784,7 +1782,7 @@ void evaluateDefensiveProbeUnits()
 				continue;
 			
 			double travelTime = getUnitApproachTime(aiFactionId, unitId, baseTile, targetBaseTile);
-			double travelTimeCoefficient = getDefenseTravelTimeCoefficient(travelTime);
+			double travelTimeCoefficient = getDefenseTravelTimeCoefficient(travelTime) * getUnitSeaCrossingCoefficient(unitId, baseTile, targetBaseTile);
 			
 			// probe
 			
@@ -1951,6 +1949,9 @@ void evaluateOffensiveProbeUnits()
 			if (!isUnitDestinationReachableAdjacent(unitId, baseTile, enemyBaseTile))
 				continue;
 			
+			if (getUnitSeaCrossingCoefficient(unitId, baseTile, enemyBaseTile) <= 0.0)
+				continue;
+			
 			travelTime = std::min(travelTime, getUnitApproachTime(aiFactionId, unitId, baseTile, enemyBaseTile));
 
 		}
@@ -2093,9 +2094,9 @@ void evaluateExpansionUnits()
 			
 			double travelTime = getUnitApproachTime(aiFactionId, unitId, baseTile, tile);
 			
-			// a rival gets there first
+			// a rival may claim it first
 			
-			if (isRaceLost(travelTime, expansionTileInfo.rivalTravelTime))
+			if (isBuildSiteRaceLost(baseTile, tile, travelTime, expansionTileInfo.rivalClaimTime))
 				continue;
 			
 			// an enemy is around
@@ -2109,7 +2110,7 @@ void evaluateExpansionUnits()
 			
 			// build gain
 			
-			double buildSiteBuildGain = getGainDelay(buildSiteBaseGain, travelTime);
+			double buildSiteBuildGain = getGainDelay(buildSiteBaseGain, travelTime) * getUnitSeaCrossingCoefficient(unitId, baseTile, tile);
 			
 			// upkeep
 			
@@ -2328,6 +2329,19 @@ void evaluateTerraformUnits()
 		if (bestFormerChassisIds[triad] == -1 || bestFormerSpeeds[triad] == 0)
 			continue;
 		
+		// any former of the triad: the sea crossing depends on the unit class only
+		
+		int formerUnitId = -1;
+		for (int unitId : aiData.formerUnitIds)
+		{
+			if (getUnit(unitId)->triad() == triad)
+			{
+				formerUnitId = unitId;
+				break;
+			}
+			
+		}
+		
 		// average travel time and terraforming gains
 		
 		HarmonicSummaryStatistics distanceHarmonicSummary;
@@ -2364,6 +2378,10 @@ void evaluateTerraformUnits()
 				break;
 			}
 			
+			double seaCrossingCoefficient = formerUnitId == -1 ? 1.0 : getUnitSeaCrossingCoefficient(formerUnitId, baseTile, formerRequest.tile);
+			if (seaCrossingCoefficient <= 0.0)
+				continue;
+			
 			// distance
 			
 			double distance = static_cast<double>(getRange(baseTile, formerRequest.tile));
@@ -2371,7 +2389,7 @@ void evaluateTerraformUnits()
 			
 			// terraforming gain
 			
-			terraformingGains.push_back({static_cast<double>(formerRequest.terraformingTime), formerRequest.incomeGain, 0.0});
+			terraformingGains.push_back({static_cast<double>(formerRequest.terraformingTime), formerRequest.incomeGain * seaCrossingCoefficient, 0.0});
 			
 		}
 		double averageDistance = distanceHarmonicSummary.getHarmonicMean();
@@ -2586,7 +2604,7 @@ void evaluateConvoyUnits()
 			
 			// gain
 			
-			double gain = getGainDelay(convoyRequest.gain, travelTime);
+			double gain = getGainDelay(convoyRequest.gain, travelTime) * getUnitSeaCrossingCoefficient(unitId, baseTile, convoyRequest.tile);
 			
 			bestGain = std::max(bestGain, gain);
 			
@@ -2649,6 +2667,20 @@ void evaluatePodPoppingUnits()
 	
 	constexpr std::array<int, 2> SCAN_RANGES {10, 20};
 	
+	// the highest speed of the pod popping units the base can build by triad: a slower unit is not built for pods
+	
+	std::array<int, 3> maxSpeeds {0, 0, 0};
+	
+	for (int unitId : aiData.combatUnitIds)
+	{
+		if (!isPodPoppingUnit(unitId) || !isBaseCanBuildUnit(baseId, unitId))
+			continue;
+		
+		int &maxSpeed = maxSpeeds.at(getUnit(unitId)->triad());
+		maxSpeed = std::max(maxSpeed, getUnitSpeed(aiFactionId, unitId));
+		
+	}
+	
 	// scan combat units
 	
 	for (int unitId : aiData.combatUnitIds)
@@ -2682,15 +2714,10 @@ void evaluatePodPoppingUnits()
 		if (triad == TRIAD_SEA && !isBaseAccessesWater(baseId))
 			continue;
 		
-		// fastest triad chassis
-		
-		if (unit->speed() < aiFactionInfo->fastestTriadChassisIds.at(triad))
-			continue;
-
-		// speed
+		// speed: only the fastest units
 		
 		int unitSpeed = getUnitSpeed(aiFactionId, unitId);
-		if (unitSpeed <= 0)
+		if (unitSpeed <= 0 || unitSpeed < maxSpeeds.at(triad))
 			continue;
 
 		// pod requests near the base that the unit reaches without transportation
@@ -2718,11 +2745,6 @@ void evaluatePodPoppingUnits()
 			
 			double travelTime = getUnitApproachTime(aiFactionId, unitId, baseTile, podRequest.tile);
 			if (travelTime == INF)
-				continue;
-			
-			// a rival gets there first
-			
-			if (isRaceLost(travelTime, podRequest.rivalTravelTime))
 				continue;
 			
 			podTravelTimeGains.push_back({travelTime, podRequest.gain});
@@ -2926,12 +2948,15 @@ void evaluateBaseDefenseUnits()
 				continue;
 			
 			double travelTime = getUnitApproachTime(aiFactionId, unitId, baseTile, targetBaseTile);
-			double travelTimeCoefficient = getDefenseTravelTimeCoefficient(travelTime);
+			double seaCrossingCoefficient = isUnitSeaGoalTooFar(unitId, baseTile, targetBaseTile, travelTime) ? 0.0 : getUnitSeaCrossingCoefficient(unitId, baseTile, targetBaseTile);
+			if (seaCrossingCoefficient <= 0.0)
+				continue;
+			double travelTimeCoefficient = getDefenseTravelTimeCoefficient(travelTime) * seaCrossingCoefficient;
 			
 			// police
 			
 			double unitPoliceGain = targetBasePoliceData.isSufficientForType(isPolice2xUnit(unitId, aiFactionId)) ? 0.0 : targetBasePoliceData.getUnitPoliceGain(unitId, aiFactionId);
-			double policeGain = conf.ai_production_priority_police * getGainDelay(unitPoliceGain, travelTime);
+			double policeGain = conf.ai_production_priority_police * getGainDelay(unitPoliceGain, travelTime) * seaCrossingCoefficient;
 			
 			// protection
 			
@@ -3055,9 +3080,9 @@ void evaluateBunkerDefenseUnits()
 				continue;
 			
 			double travelTime = getUnitApproachTime(aiFactionId, unitId, baseTile, targetBunkerTile);
-			if (travelTime == INF)
+			if (travelTime == INF || isUnitSeaGoalTooFar(unitId, baseTile, targetBunkerTile, travelTime))
 				continue;
-			double travelTimeCoefficient = getDefenseTravelTimeCoefficient(travelTime);
+			double travelTimeCoefficient = getDefenseTravelTimeCoefficient(travelTime) * getUnitSeaCrossingCoefficient(unitId, baseTile, targetBunkerTile);
 			
 			// protection
 
@@ -3201,11 +3226,15 @@ void evaluateAttackUnits()
 
 			double bestRequestGain = 0.0;
 
-			auto addAttackGain = [&](MapDoubleValue const &position, double attackValue, double attackLoss)
+			auto addAttackGain = [&](MapDoubleValue const &position, double attackValue, double attackLoss, double alienCaptureGain = 0.0)
 			{
 				double travelTime = position.value + attackTime;
-				double travelTimeCoefficient = getCombatTravelTimeCoefficient(travelTime);
-				double attackGain = (std::min(attackValue, attackRequest.gain) - attackLoss) * travelTimeCoefficient;
+
+				if (!attackTarget.isBase() && isUnitSeaGoalTooFar(unitId, baseTile, position.tile, travelTime))
+					return;
+
+				double travelTimeCoefficient = getCombatTravelTimeCoefficient(travelTime) * getUnitSeaCrossingCoefficient(unitId, baseTile, position.tile);
+				double attackGain = (std::min(attackValue, attackRequest.gain) + alienCaptureGain - attackLoss) * travelTimeCoefficient;
 
 				bestRequestGain = std::max(bestRequestGain, attackGain);
 
@@ -3304,8 +3333,12 @@ void evaluateAttackUnits()
 
 					// the value of one kill: the average destroy value of the stack and the share of the base capture value
 
+					// an alien stack may be captured instead: without a fight and a loss, and its units are ours
+
 					double baseShare = attackTarget.getBaseShare();
-					double winningProbability = getWinningProbability(combatEffect);
+					double alienCaptureChance = attackMode.combatMode == CM_MELEE && unit->triad() != TRIAD_AIR ? getAlienCaptureChance(*stack, true) : 0.0;
+					double alienCaptureGain = alienCaptureChance <= 0.0 ? 0.0 : alienCaptureChance * getAlienCaptureValue(*stack);
+					double winningProbability = alienCaptureChance + (1.0 - alienCaptureChance) * getWinningProbability(combatEffect);
 
 					// bombardment does not kill: it is worth the health it removes from the stack, in vehicles
 
@@ -3321,7 +3354,7 @@ void evaluateAttackUnits()
 						(1.0 - winningProbability) * getUnitDestructionGain(unitId)
 					;
 
-					addAttackGain(attackMode.position, attackValue, attackLoss);
+					addAttackGain(attackMode.position, attackValue, attackLoss, alienCaptureGain);
 
 				}
 
@@ -3387,80 +3420,174 @@ void evaluateAttackUnits()
 
 }
 
-void evaluateSeaTransport()
+/*
+Orders the sea transports: all the passenger requests of a sea are looked at together and one base at most gets the order, one transport at a time.
+The first transport is ordered as soon as anybody asks for it.
+One more is ordered when the average wait of some class is longer than it may be: the longer, the lower the class weight and the more expensive a transport is for the sea.
+So the low classes (troops) get more transports only when the bases of the sea build them easily and there are many more passengers than seats.
+The decision is made anew every turn: with the passengers gone the base returns to its other items.
+*/
+void orderSeaTransports()
 {
-	Profiling::start("evaluateSeaTransport", "suggestBaseProduction");
+	Profiling::start("orderSeaTransports", "suggestBaseProductions");
 	
-	debug("evaluateSeaTransport\n");
+	debug("orderSeaTransports - %s\n", MFactions[aiFactionId].noun_faction);
 	
-	ProductionDemand &productionDemand = *currentBaseProductionDemand;
-	int baseId = productionDemand.baseId;
-	int baseSeaCluster = productionDemand.baseSeaCluster;
-	
-	// base should have access to water
-	
-	if (baseSeaCluster == -1)
-	{
-		Profiling::stop("evaluateSeaTransport");
-		return;
-	}
-	
-	// find transport unit
+	seaTransportBaseIds.clear();
 	
 	int unitId = aiFactionInfo->bestSeaTransportUnitId;
 	
 	if (unitId == -1)
 	{
-		debug("\tno seaTransport unit\n");
-		Profiling::stop("evaluateSeaTransport");
+		debug("\tno sea transport unit\n");
+		Profiling::stop("orderSeaTransports");
 		return;
 	}
 	
-	// more transports are built when the existing ones need too long to deliver everybody
-
-	auto clearTurnsIterator = seaTransportClearTurns.find(baseSeaCluster);
-
-	if (clearTurnsIterator == seaTransportClearTurns.end())
+	// the passengers of every sea by class, the highest weight first
+	
+	std::map<int, std::map<double, std::vector<MAP *>, std::greater<double>>> seaPassengers;
+	
+	for (std::vector<TransitRequest> *transitRequests : {&aiData.transportControl.transitRequests, &aiData.transportControl.upcomingRequests})
 	{
-		clearTurnsIterator = seaTransportClearTurns.emplace(baseSeaCluster, getSeaTransportClearTurns(baseSeaCluster)).first;
+		for (TransitRequest &transitRequest : *transitRequests)
+		{
+			int vehicleId = transitRequest.getVehicleId();
+			
+			if (vehicleId == -1)
+				continue;
+			
+			int seaCluster = getSeaCluster(transitRequest.origin);
+			
+			seaPassengers[seaCluster][getPassengerClassWeight(getVehicle(vehicleId)->unit_id)].push_back(transitRequest.origin);
+			
+		}
+		
 	}
-
-	double clearTurns = clearTurnsIterator->second;
-
-	if (clearTurns <= conf.ai_production_transport_clear_turns)
+	
+	double speed = static_cast<double>(std::max(1, aiFactionInfo->bestSeaTransportUnitSpeed));
+	
+	for (auto const &[seaCluster, classPassengers] : seaPassengers)
 	{
-		debug("\tthe transports deliver everybody in %5.1f turns\n", clearTurns);
-		Profiling::stop("evaluateSeaTransport");
+		SeaTransportInfo sea = getSeaTransportInfo(seaCluster);
+		
+		if (sea.shipyardCount == 0)
+			continue;
+		
+		if (sea.transportCount >= divideIntegerRoundUp(sea.size, std::max(1, conf.ai_transport_sea_area)))
+		{
+			debug("\tsea %d: enough transports for its size %d\n", seaCluster, sea.transportCount);
+			continue;
+		}
+		
+		// the class that waits too long
+		
+		std::vector<MAP *> const *waitingPassengers = nullptr;
+		double roundTripTime = sqrt(static_cast<double>(sea.size)) / speed;
+		double aheadCount = static_cast<double>(sea.aboardCount);
+		
+		for (auto const &[classWeight, passengers] : classPassengers)
+		{
+			if (sea.transportCount == 0)
+			{
+				waitingPassengers = &passengers;
+				debug("\tsea %d: no transports\n", seaCluster);
+				break;
+			}
+			
+			double passengerCount = static_cast<double>(passengers.size());
+			double waitTime =
+				0.5 * roundTripTime / sqrt(static_cast<double>(sea.transportCount))
+				+ (aheadCount + 0.5 * passengerCount) / static_cast<double>(std::max(1, sea.seatCount)) * roundTripTime
+			;
+			double allowedWaitTime = conf.ai_transport_allowed_wait + sea.transportCostTurns / std::max(0.01, classWeight);
+			
+			debug("\tsea %d: classWeight=%4.2f passengers=%2.0f ahead=%2.0f transports=%2d waitTime=%5.1f allowedWaitTime=%5.1f\n", seaCluster, classWeight, passengerCount, aheadCount, sea.transportCount, waitTime, allowedWaitTime);
+			
+			if (waitTime > allowedWaitTime)
+			{
+				waitingPassengers = &passengers;
+				break;
+			}
+			
+			aheadCount += passengerCount;
+			
+		}
+		
+		if (waitingPassengers == nullptr)
+			continue;
+		
+		// the base that gets a transport to them the soonest
+		
+		int bestBaseId = -1;
+		double bestTime = INF;
+		
+		for (int baseId : aiData.baseIds)
+		{
+			MAP *baseTile = getBaseMapTile(baseId);
+			
+			if (getSeaCluster(baseTile) != seaCluster || !isBaseCanBuildShip(baseId) || !isBaseCanBuildUnit(baseId, unitId) || Bases[baseId].mineral_surplus <= 0 || getUnitPriorityCoefficient(baseId, unitId) <= 0.0)
+				continue;
+			
+			int range = INT_MAX;
+			
+			for (MAP *origin : *waitingPassengers)
+			{
+				range = std::min(range, getRange(baseTile, origin));
+			}
+			
+			double time = static_cast<double>(getBaseItemBuildTime(baseId, unitId, true)) + static_cast<double>(range) / speed;
+			
+			if (time < bestTime)
+			{
+				bestBaseId = baseId;
+				bestTime = time;
+			}
+			
+		}
+		
+		if (bestBaseId == -1)
+			continue;
+		
+		seaTransportBaseIds.insert(bestBaseId);
+		debug("\t\tordered at %s time=%5.1f\n", Bases[bestBaseId].name, bestTime);
+		
+	}
+	
+	Profiling::stop("orderSeaTransports");
+	
+}
+
+/*
+The base with the order builds the transport before a colony, its own best one or an average one.
+*/
+void evaluateSeaTransport()
+{
+	debug("evaluateSeaTransport\n");
+	
+	ProductionDemand &productionDemand = *currentBaseProductionDemand;
+	
+	if (!seaTransportBaseIds.contains(productionDemand.baseId))
 		return;
+	
+	int unitId = aiFactionInfo->bestSeaTransportUnitId;
+	double colonyPriority = conf.ai_production_expansion_priority * getItemPriority(unitId, meanNewBaseGain);
+	
+	for (auto const &[item, itemPriority] : productionDemand.itemPriorities)
+	{
+		if (item >= 0 && isColonyUnit(item))
+		{
+			colonyPriority = std::max(colonyPriority, itemPriority);
+		}
+		
 	}
-
-	// the excess over the accepted time, in multiples of it; the most with passengers and no transport
-
-	constexpr double MAX_EXCESS = 3.0;
-	double excess = clearTurns == INF ? MAX_EXCESS : std::min(MAX_EXCESS, clearTurns / std::max(1.0, conf.ai_production_transport_clear_turns) - 1.0);
-
-	double unitPriorityCoefficient = getUnitPriorityCoefficient(baseId, unitId);
-	double priority = unitPriorityCoefficient * conf.ai_production_transport_priority * excess;
-
+	
+	double priority = conf.ai_production_transport_priority * colonyPriority;
+	
 	productionDemand.addItemPriority(unitId, priority);
-
-	debug
-	(
-		"\t%-32s"
-		" priority=%5.2f   |"
-		" clearTurns=%6.1f"
-		" excess=%5.2f"
-		" unitPriorityCoefficient=%5.2f"
-		"\n"
-		, getUnit(unitId)->name
-		, priority
-		, clearTurns == INF ? -1.0 : clearTurns
-		, excess
-		, unitPriorityCoefficient
-	);
-
-	Profiling::stop("evaluateSeaTransport");
-
+	
+	debug("\t%-32s priority=%5.2f   | colonyPriority=%5.2f\n", getUnit(unitId)->name, priority, colonyPriority);
+	
 }
 
 int findScoutUnit(int triad)

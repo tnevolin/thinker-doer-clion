@@ -609,6 +609,10 @@ int option_handler(void* user, const char* section, const char* name, const char
     {
         cf->probe_combat_uses_bonuses = (atoi(value) == 0 ? false : true);
     }
+    else if (MATCH("probe_defense_penalty"))
+    {
+        cf->probe_defense_penalty = clamp(atoi(value), 0, 100);
+    }
     else if (MATCH("disable_vanilla_base_hurry"))
     {
         cf->disable_vanilla_base_hurry = (atoi(value) == 0 ? false : true);
@@ -1226,6 +1230,10 @@ int option_handler(void* user, const char* section, const char* name, const char
     {
         cf->ai_production_pod_bonus = atof(value);
     }
+    else if (MATCH("ai_production_pod_bonus_sea"))
+    {
+        cf->ai_production_pod_bonus_sea = atof(value);
+    }
     else if (MATCH("ai_production_pod_popping_priority"))
     {
         cf->ai_production_pod_popping_priority = atof(value);
@@ -1266,13 +1274,49 @@ int option_handler(void* user, const char* section, const char* name, const char
     {
         cf->ai_production_income_interest_rate = atof(value);
     }
-    else if (MATCH("ai_production_transport_clear_turns"))
-    {
-        cf->ai_production_transport_clear_turns = atof(value);
-    }
     else if (MATCH("ai_production_transport_priority"))
     {
         cf->ai_production_transport_priority = atof(value);
+    }
+    else if (MATCH("ai_transport_class_weight_colony"))
+    {
+        cf->ai_transport_class_weight_colony = atof(value);
+    }
+    else if (MATCH("ai_transport_class_weight_former"))
+    {
+        cf->ai_transport_class_weight_former = atof(value);
+    }
+    else if (MATCH("ai_transport_class_weight_other"))
+    {
+        cf->ai_transport_class_weight_other = atof(value);
+    }
+    else if (MATCH("ai_transport_closing_turns"))
+    {
+        cf->ai_transport_closing_turns = atof(value);
+    }
+    else if (MATCH("ai_transport_colony_min_coefficient"))
+    {
+        cf->ai_transport_colony_min_coefficient = atof(value);
+    }
+    else if (MATCH("ai_transport_allowed_wait"))
+    {
+        cf->ai_transport_allowed_wait = atof(value);
+    }
+    else if (MATCH("ai_transport_sea_area"))
+    {
+        cf->ai_transport_sea_area = atoi(value);
+    }
+    else if (MATCH("ai_transport_crossing_interval"))
+    {
+        cf->ai_transport_crossing_interval = atof(value);
+    }
+    else if (MATCH("ai_transport_disband_interval"))
+    {
+        cf->ai_transport_disband_interval = atoi(value);
+    }
+    else if (MATCH("ai_transport_combat_goal_time"))
+    {
+        cf->ai_transport_combat_goal_time = atof(value);
     }
     else if (MATCH("ai_production_expansion_coverage_full"))
     {
@@ -1364,9 +1408,13 @@ int option_handler(void* user, const char* section, const char* name, const char
     {
         cf->ai_expansion_weight_deep = atof(value);
     }
-    else if (MATCH("ai_expansion_required_growth_ratio"))
+    else if (MATCH("ai_expansion_tile_decay"))
     {
-        cf->ai_expansion_required_growth_ratio = atof(value);
+        cf->ai_expansion_tile_decay = atof(value);
+    }
+    else if (MATCH("ai_expansion_site_value_scale"))
+    {
+        cf->ai_expansion_site_value_scale = atof(value);
     }
     else if (MATCH("ai_expansion_travel_time_scale"))
     {
@@ -1560,9 +1608,9 @@ int option_handler(void* user, const char* section, const char* name, const char
     {
         cf->ai_defense_travel_time_scale = atof(value);
     }
-    else if (MATCH("ai_race_travel_time_ratio"))
+    else if (MATCH("ai_race_colony_range"))
     {
-        cf->ai_race_travel_time_ratio = atof(value);
+        cf->ai_race_colony_range = atoi(value);
     }
     else if (MATCH("ai_combat_priority_repair"))
     {

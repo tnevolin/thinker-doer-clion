@@ -75,11 +75,6 @@ void __cdecl wtp_mod_enemy_turn(int factionId)
 
 		fixUndesiredTransportPickup();
 
-		// disband surplus empty transports before production/movement planning runs, so both
-		// see the already-culled fleet rather than pruning it after the fact.
-
-		disbandExcessEmptyTransports();
-
 		// balance vehicle support
 		
 		balanceVehicleSupport();
@@ -137,6 +132,10 @@ void __cdecl wtp_mod_enemy_turn(int factionId)
 		// disband unneeded vehicles
 		
 		disbandUnneededVehicles();
+		
+		// disband sea transports the faction cannot need any more
+		
+		disbandExcessSeaTransports();
 		
 		// journal the predicted retaliation where the combat vehicles end the turn
 		// the vehicles destroyed this turn shifted the vehicle ids: the identity map is rebuilt first
@@ -1366,7 +1365,6 @@ void populateFactionInfos()
 		
 		factionInfo.maxConOffenseValue = getFactionMaxConOffenseValue(factionId);
 		factionInfo.maxConDefenseValue = getFactionMaxConDefenseValue(factionId);
-		factionInfo.fastestTriadChassisIds = getFactionFastestTriadChassisIds(factionId);
 		
 		aiData.maxConOffenseValue = std::max(aiData.maxConOffenseValue, factionInfo.maxConOffenseValue);
 		aiData.maxConDefenseValue = std::max(aiData.maxConDefenseValue, factionInfo.maxConDefenseValue);
@@ -2122,8 +2120,9 @@ void populateUnits()
 		}
 		
 		// add former units
+		// no air formers: the bases value land and sea improvements separately, each for its own formers
 		
-		if (isFormerUnit(unitId))
+		if (isFormerUnit(unitId) && Units[unitId].triad() != TRIAD_AIR)
 		{
 			debug("\t\tformer\n");
 			
@@ -4827,13 +4826,12 @@ void designUnits()
 		nullptr
 	);
 	
-	// former
+	// former: land and sea only, an air former is not used (see populateUnits)
 
-	std::vector<VehChassis> formerChassises = has_chassis(aiFactionId, CHS_GRAVSHIP) ? std::vector<VehChassis>{CHS_GRAVSHIP} : std::vector<VehChassis>{fastLandChassis, fastSeaChassis};
 	proposeMultiplePrototypes
 	(
 		aiFactionId,
-		formerChassises,
+		{fastLandChassis, fastSeaChassis},
 		{WPN_TERRAFORMING_UNIT},
 		{ARM_NO_ARMOR},
 		{

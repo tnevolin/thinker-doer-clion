@@ -80,7 +80,12 @@ void assignDefensiveProbes()
 					: 0.1 * probeData.safeTime + (travelTime - probeData.safeTime)
 			;
 
-			double travelTimeCoefficient = getExponentialCoefficient(conf.ai_defense_travel_time_scale, criticalTravelTime);
+			double seaCrossingCoefficient = getVehicleSeaCrossingCoefficient(vehicleId, baseTile);
+
+			if (seaCrossingCoefficient <= 0.0)
+				continue;
+
+			double travelTimeCoefficient = getExponentialCoefficient(conf.ai_defense_travel_time_scale, criticalTravelTime) * seaCrossingCoefficient;
 
 			double priority = aiFactionInfo->stolenTechnologyGain * (combatEffect / probeData.requiredEffect) * travelTimeCoefficient;
 

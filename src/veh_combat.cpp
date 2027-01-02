@@ -591,11 +591,17 @@ int __cdecl mod_get_basic_defense(int veh_id_def, int veh_id_atk, int psi_combat
     if (plan_def == PLAN_ARTIFACT) {
         return 1;
     }
+    // [WTP]
+    // probe defends with its armor and morale as other units do
+    // probe_defense_penalty is applied in wtp_mod_battle_compute
+    /*
     // Fix: added veh_id_atk bounds check to prevent potential read outside array
     if (plan_def == PLAN_PROBE && Units[unit_id_def].defense_value() == 1
     && (veh_id_atk < 0 || Units[Vehs[veh_id_atk].unit_id].plan != PLAN_PROBE)) {
         return 1;
     }
+    */
+    //
     int defense = mod_armor_proto(unit_id_def, veh_id_atk, is_bombard);
     if (psi_combat_type) {
         defense = psi_factor(defense, faction_id_def, false, unit_id_def == BSC_FUNGAL_TOWER);

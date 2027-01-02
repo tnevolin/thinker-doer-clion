@@ -127,8 +127,8 @@ void assignCombatVehicles()
 	std::vector<PodRequest> &podRequests = aiData.production.podRequests;
 	podRequests.clear();
 
-	double podGain = getGainBonus(conf.ai_production_pod_bonus);
-	std::vector<int> rivalVehicleIds = getRivalVehicleIds(false);
+	double landPodGain = getGainBonus(conf.ai_production_pod_bonus);
+	double seaPodGain = getGainBonus(conf.ai_production_pod_bonus_sea);
 
 	for (MAP *pod : aiData.pods)
 	{
@@ -138,7 +138,7 @@ void assignCombatVehicles()
 		if (aiData.getTileInfo(pod).blocks.at(aiFactionId))
 			continue;
 
-		podRequests.push_back({pod, podGain, getRivalTravelTime(rivalVehicleIds, pod)});
+		podRequests.push_back({pod, aiData.getTileInfo(pod).ocean ? seaPodGain : landPodGain});
 
 	}
 
@@ -227,7 +227,15 @@ void assignCombatVehicles()
 				if (travelTime == INF)
 					continue;
 
-				double travelTimeCoefficient = getDefenseTravelTimeCoefficient(travelTime);
+				double seaCrossingCoefficient = getVehicleSeaCrossingCoefficient(vehicleId, tile);
+
+				if (seaCrossingCoefficient <= 0.0)
+					continue;
+
+				if (isVehicleSeaGoalTooFar(vehicleId, tile, travelTime))
+					continue;
+
+				double travelTimeCoefficient = getDefenseTravelTimeCoefficient(travelTime) * seaCrossingCoefficient;
 
 				TileInfo &tileInfo = aiData.getTileInfo(tile);
 
@@ -260,12 +268,12 @@ void assignCombatVehicles()
 				if (travelTime == INF)
 					continue;
 
-				// a rival gets there first
+				double seaCrossingCoefficient = getVehicleSeaCrossingCoefficient(vehicleId, podRequest.tile);
 
-				if (isRaceLost(travelTime, podRequest.rivalTravelTime))
+				if (seaCrossingCoefficient <= 0.0 || isVehicleSeaGoalTooFar(vehicleId, podRequest.tile, travelTime))
 					continue;
 
-				double travelTimeCoefficient = getCombatTravelTimeCoefficient(travelTime);
+				double travelTimeCoefficient = getCombatTravelTimeCoefficient(travelTime) * seaCrossingCoefficient;
 
 				double gain = podRequest.gain * travelTimeCoefficient;
 
@@ -357,13 +365,18 @@ void assignCombatVehicles()
 			if (travelTime == INF)
 				continue;
 
+			double seaCrossingCoefficient = getVehicleSeaCrossingCoefficient(vehicleId, tile);
+
+			if (seaCrossingCoefficient <= 0.0)
+				continue;
+
 			// repair
 
 			RepairInfo repairInfo = getVehicleRepairInfo(vehicleId, tile);
 
 			double repairPriority = repairInfo.full ? conf.ai_combat_priority_repair : conf.ai_combat_priority_repair_partial;
 			double totalTime = std::max(1.0, travelTime + static_cast<double>(repairInfo.time));
-			double timeCoefficient = getExponentialCoefficient(conf.ai_combat_travel_time_scale, totalTime - 1.0);
+			double timeCoefficient = getExponentialCoefficient(conf.ai_combat_travel_time_scale, totalTime - 1.0) * seaCrossingCoefficient;
 
 			double gain = getGainBonus(repairInfo.full ? fullRepairBonus : partRepairBonus) * timeCoefficient * repairPriority;
 
@@ -495,13 +508,23 @@ void assignCombatVehicles()
 
 		bool areaOnly = false;
 
-		auto addAttackOption = [&](AttackTarget &attackTarget, MapDoubleValue const &position, TaskType taskType, double attackValue, double attackLoss, bool exact, double damage, bool bombardment, double killValue, double effectCoefficient)
+		auto addAttackOption = [&](AttackTarget &attackTarget, MapDoubleValue const &position, TaskType taskType, double attackValue, double attackLoss, bool exact, double damage, bool bombardment, double killValue, double effectCoefficient, double alienCaptureGain = 0.0)
 		{
 			// the time to attack: an attack this turn is not discounted, a multi turn approach is
 			// the attack itself takes a full move after the arrival
 			double travelTime = exact ? 0.0 : position.value + static_cast<double>(Rules->move_rate_roads) / static_cast<double>(std::max(1, getVehicleMaxMoves(vehicleId)));
 
-			CombatOption option = {vehicleId, nullptr, -1, nullptr, travelTime, getCombatTravelTimeCoefficient(travelTime), 0.0};
+			double seaCrossingCoefficient = exact ? 1.0 : getVehicleSeaCrossingCoefficient(vehicleId, position.tile);
+
+			if (seaCrossingCoefficient <= 0.0)
+				return;
+
+			// a stack in the open is hunted from nearby only, an attack on a base may come from far away
+
+			if (!exact && !attackTarget.isBase() && isVehicleSeaGoalTooFar(vehicleId, position.tile, travelTime))
+				return;
+
+			CombatOption option = {vehicleId, nullptr, -1, nullptr, travelTime, getCombatTravelTimeCoefficient(travelTime) * seaCrossingCoefficient, 0.0};
 			option.committed = (lastTarget == attackTarget.tile);
 			option.attackedTarget = &attackTarget;
 			option.attackPosition = position.tile;
@@ -509,6 +532,7 @@ void assignCombatVehicles()
 			option.exact = exact;
 			option.attackValue = attackValue;
 			option.attackLoss = attackLoss;
+			option.alienCaptureGain = alienCaptureGain;
 			option.damage = damage;
 			option.bombardment = bombardment;
 			option.killValue = killValue;
@@ -690,15 +714,22 @@ void assignCombatVehicles()
 
 				double damage = 1.0 - exp(-combatEffect);
 
+				// an alien stack may be captured instead: without a fight and a loss, and its units are ours
+
+				double alienCaptureChance = attackMode.combatMode == CM_MELEE && vehicle->triad() != TRIAD_AIR ? getAlienCaptureChance(*stack, attackMode.hastyCoefficient >= 1.0) : 0.0;
+				double alienCaptureGain = alienCaptureChance <= 0.0 ? 0.0 : alienCaptureChance * getAlienCaptureValue(*stack);
+				damage = alienCaptureChance + (1.0 - alienCaptureChance) * damage;
+
 				// the value of one kill: the average destroy value of the stack and the share of the base capture value
 
 				double baseShare = attackTarget.getBaseShare();
-				double winningProbability = getWinningProbability(combatEffect);
+				double winningProbability = alienCaptureChance + (1.0 - alienCaptureChance) * getWinningProbability(combatEffect);
 
 				// bombardment does not kill: it is worth the health it removes from the stack, in vehicles
 
 				double destroyedVehicles = attackMode.bombardment ? combatEffect : winningProbability;
-				double attackValue = (stack->destructionGain + baseShare) * destroyedVehicles;
+				double attackValue = (stack->destructionGain + baseShare) * destroyedVehicles + alienCaptureGain;
+				double killValue = destroyedVehicles <= 0.0 ? 0.0 : attackValue / destroyedVehicles;
 
 				// the attacker risks itself in melee and artillery duel, but not in bombardment
 				// a missile is destroyed by the attack whatever the outcome
@@ -709,7 +740,7 @@ void assignCombatVehicles()
 					(1.0 - winningProbability) * getVehicleDestructionGain(vehicleId)
 				;
 
-				addAttackOption(attackTarget, attackMode.position, attackMode.taskType, attackValue, attackLoss, attackMode.exact, damage, attackMode.bombardment, stack->destructionGain + baseShare, attackMode.hastyCoefficient);
+				addAttackOption(attackTarget, attackMode.position, attackMode.taskType, attackValue, attackLoss, attackMode.exact, damage, attackMode.bombardment, killValue, attackMode.hastyCoefficient, alienCaptureGain);
 
 			}
 
@@ -1409,7 +1440,7 @@ void assignCombatVehicles()
 			double destroyValue = option.attackedTarget->getDestroyGain();
 			double unitDamageValue = destroyValue / requiredDamage + (targetValue - destroyValue) / (requiredDamage + option.attackedTarget->getCaptureSlots());
 
-			return unitDamageValue * option.damage - option.attackLoss;
+			return unitDamageValue * option.damage + option.alienCaptureGain - option.attackLoss;
 
 		};
 
@@ -1866,6 +1897,8 @@ void assignCombatVehicles()
 			double coverage;
 			double captureCoverage;
 			bool canCapture;
+			// for the sea to cross on the way to the center
+			double seaCrossingCoefficient = 1.0;
 		};
 
 		struct MarchVehicle
@@ -2133,6 +2166,11 @@ void assignCombatVehicles()
 
 				MAP const *centerPosition = choice.option == nullptr ? marchCenter.tile : choice.option->attackPosition;
 
+				choice.seaCrossingCoefficient = getVehicleSeaCrossingCoefficient(vehicleId, centerPosition);
+
+				if (choice.seaCrossingCoefficient <= 0.0)
+					continue;
+
 				for (MarchTarget const &target : marchVehicle.targets)
 				{
 					// an empty enemy base does not threaten an own one
@@ -2268,7 +2306,7 @@ void assignCombatVehicles()
 					continue;
 
 				MarchValue value = getMarchValue(choice);
-				double gain = value.gain * getCombatTravelTimeCoefficient(value.travelTime) * (1.0 + conf.ai_committedTargetGainMargin * choice.commitment);
+				double gain = value.gain * choice.seaCrossingCoefficient * getCombatTravelTimeCoefficient(value.travelTime) * (1.0 + conf.ai_committedTargetGainMargin * choice.commitment);
 
 				if (gain > marchVehicle.gain)
 				{
@@ -3005,6 +3043,39 @@ void assignCombatVehicles()
 		if (hasTask(vehicleId) && getTaskHeap(vehicleId).tasks.empty())
 		{
 			deleteVehicleTasks(vehicleId);
+		}
+
+		// a passenger without a goal gets off at the closest own base: it must not occupy the transport
+
+		if (!hasTask(vehicleId) && getVehicleTransportId(vehicleId) != -1 && !isBaseAt(getVehicleMapTile(vehicleId)))
+		{
+			MAP *closestBaseTile = nullptr;
+			double closestBaseTravelTime = INF;
+
+			for (int baseId : aiData.baseIds)
+			{
+				MAP *baseTile = getBaseMapTile(baseId);
+
+				if (!isVehicleDestinationReachable(vehicleId, baseTile))
+					continue;
+
+				double travelTime = getVehicleTravelTime(vehicleId, baseTile);
+
+				if (travelTime < closestBaseTravelTime)
+				{
+					closestBaseTile = baseTile;
+					closestBaseTravelTime = travelTime;
+				}
+
+			}
+
+			if (closestBaseTile != nullptr && transitVehicle(Task(vehicleId, TT_MOVE, closestBaseTile)))
+			{
+				target = closestBaseTile;
+				targetTaskType = TT_MOVE;
+				debug("\t[%4d] %s gets off at %s\n", vehicleId, getLocationString(getVehicleMapTile(vehicleId)), getLocationString(closestBaseTile));
+			}
+
 		}
 
 		// a defender keeps its location
